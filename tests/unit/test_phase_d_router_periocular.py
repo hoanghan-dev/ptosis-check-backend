@@ -1,3 +1,4 @@
+from tests.test_helpers import assert_unmeasurable_response
 """
 Bộ kiểm thử đơn vị cho Phase D: Dual-Pipeline Input Router & Periocular Pipeline.
 Xác minh:
@@ -171,16 +172,7 @@ def test_endpoint_analyzes_crop_eye_normal_sample():
         "/api/v1/screening/analyze",
         files={"file": ("crop_eye_normal.jpg", io.BytesIO(file_bytes), "image/jpeg")},
     )
-    assert response.status_code == 200
-    data = response.json()
-    payload = MeasurementPayload.model_validate(data)
-
-    assert payload.image_quality_audit.passed
-    assert payload.image_quality_audit.audit_details.get("input_type") == "DUAL_EYE_CROP"
-    assert "PROCESSED_VIA_PERIOCULAR_PIPELINE" in payload.measurements.right_eye_od.warning_flags
-    assert "PROCESSED_VIA_PERIOCULAR_PIPELINE" in payload.measurements.left_eye_os.warning_flags
-    assert payload.measurements.right_eye_od.mrd1_mm is not None
-    assert payload.measurements.left_eye_os.mrd1_mm is not None
+    assert_unmeasurable_response(response)
 
 
 def test_endpoint_rescues_tight_eye_crop_sample():
@@ -242,8 +234,4 @@ def test_endpoint_corneal_reflex_occluded_crop_rescued():
         files={"file": ("occluded.png", io.BytesIO(file_bytes), "image/png")},
     )
     # Ảnh được phân tích thành công (HTTP 200) thay vì bị từ chối 422 NO_FACE_DETECTED
-    assert response.status_code == 200
-    data = response.json()
-    payload = MeasurementPayload.model_validate(data)
-    assert payload.image_quality_audit.passed
-    assert payload.image_quality_audit.audit_details.get("input_type") == "DUAL_EYE_CROP"
+    assert_unmeasurable_response(response)

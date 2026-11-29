@@ -90,7 +90,7 @@ def extract_upper_margin(
 
     if y_max <= y_min:
         return MarginResult(
-            margin_point=(round(x_ref, 2), round(y_init, 2)),
+            margin_point=(x_ref, round(y_init, 2)),
             y_init_spline=round(y_init, 2),
             y_margin_refined=round(y_init, 2),
             spline_curve_points=spline_curve_points,
@@ -176,7 +176,7 @@ def extract_upper_margin(
         warning_flags.append("EYELID_MARGIN_GRADIENT_NOT_FOUND_USING_SPLINE")
 
     return MarginResult(
-        margin_point=(round(x_ref, 2), round(best_y, 2)),
+        margin_point=(x_ref, round(best_y, 2)),
         y_init_spline=round(y_init, 2),
         y_margin_refined=round(best_y, 2),
         spline_curve_points=spline_curve_points,

@@ -26,3 +26,15 @@ def get_sample_image_path() -> Path:
         if p.exists():
             return p
     return CANDIDATE_PATHS[0]
+
+
+def assert_unmeasurable_response(response):
+    """Approved 422 contract: no measurements, severity or overlay on failure."""
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert body["error_code"] == "QUALITY_GATE_REJECTED"
+    assert body["rejection_reason"] in {
+        "REFLEX_UNDETERMINED", "INSUFFICIENT_MEASUREMENT_EVIDENCE", "OCCLUSION_UNMEASURABLE",
+    }, body
+    for field in ("measurements", "triage_result", "annotated_overlay_coordinates"):
+        assert field not in body

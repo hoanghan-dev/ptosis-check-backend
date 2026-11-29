@@ -255,13 +255,17 @@ def _evaluate_quality_eye_crop_deep_learning_fallback(
 
     # 1. Trích xuất ROI hai mắt
     roi_result = extract_bilateral_eye_rois(image_bgr, image_type="eye_crop")
-    if not roi_result.is_valid:
+    if not roi_result.has_bilateral_detection_evidence:
         return QualityGateResult(
             passed=False,
             rejection_reason="BILATERAL_EYES_NOT_DETECTED",
             rejection_message_vi="Không nhận diện được rõ cả hai mắt trong ảnh cắt. Vui lòng căn chỉnh bức ảnh thấy rõ cả mắt phải và mắt trái, nhìn thẳng trực diện.",
             mean_illumination=round(mean_brightness, 2),
-            audit_details={"detected_faces": 0, "fallback_status": roi_result.status_message},
+            audit_details={
+                "detected_faces": 0, "fallback_status": roi_result.status_message,
+                "roi_source_od": roi_result.od.localization_source,
+                "roi_source_os": roi_result.os.localization_source,
+            },
         )
 
     # Kiểm tra cấu trúc hình thái: Vùng mắt phải có độ tương phản tự nhiên (đồng tử, mống mắt, củng mạc)
@@ -294,6 +298,14 @@ def _evaluate_quality_eye_crop_deep_learning_fallback(
                 "iris_od_detected": iris_od is not None,
                 "iris_os_detected": iris_os is not None,
             },
+        )
+
+    if not iris_od.has_detected_landmarks or not iris_os.has_detected_landmarks:
+        return QualityGateResult(
+            passed=False,
+            rejection_reason="INSUFFICIENT_ANATOMICAL_EVIDENCE",
+            rejection_message_vi="Chưa xác định được mốc mống mắt đáng tin cậy ở cả hai mắt. Vui lòng chụp lại rõ hai mắt.",
+            audit_details={"iris_source_od": iris_od.landmark_source, "iris_source_os": iris_os.landmark_source},
         )
 
     # 3. Đo góc nghiêng mắt (Roll) từ đường nối hai tâm mống mắt
@@ -375,8 +387,12 @@ def _evaluate_quality_eye_crop_deep_learning_fallback(
                 aperture_ratio_os=round(ratio_os, 3),
             )
     else:
-        ratio_od = 0.35
-        ratio_os = 0.35
+        return QualityGateResult(
+            passed=False,
+            rejection_reason="EYELID_MARGIN_UNAVAILABLE",
+            rejection_message_vi="Không xác định được đầy đủ bờ mi hai mắt. Vui lòng chọn ảnh rõ toàn bộ vùng mắt.",
+            pose=pose_audit,
+        )
 
     # 6. Kiểm tra độ phân giải mống mắt (>= 30px)
     if min(iris_diam_od, iris_diam_os) < settings.MIN_IRIS_DIAMETER_PX:
@@ -445,6 +461,13 @@ def _evaluate_quality_eye_crop_deep_learning_fallback(
         audit_details={
             "image_type": "eye_crop",
             "detection_backend": "deep_learning_fallback",
+            "roi_source_od": roi_result.od.localization_source,
+            "roi_source_os": roi_result.os.localization_source,
+            "iris_source_od": iris_od.landmark_source,
+            "iris_source_os": iris_os.landmark_source,
+            "margin_source_od": eyelid_od.landmark_source,
+            "margin_source_os": eyelid_os.landmark_source,
+            "confidence_kind": "HEURISTIC_SCORE_NOT_PROBABILITY",
             "roi_od": od_b,
             "roi_os": os_b,
             "hvid_od_px": round(iris_diam_od, 1),

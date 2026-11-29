@@ -138,6 +138,7 @@ def test_probe_auto_orients_synthetic_sideways_90_deg(sample_face_bytes):
     assert meta["method"] == "PROBE"
     # Để bù lại góc 90 CW, ảnh cần xoay 270 CW (hoặc 90 CCW)
     assert meta["applied_rotation_deg"] == 270
+    assert meta["probe_rotation_deg"] == 270
     assert abs(meta["canthus_roll_deg"]) <= 15.0
 
 
@@ -154,6 +155,7 @@ def test_probe_auto_orients_synthetic_sideways_270_deg(sample_face_bytes):
     assert corrected_bgr is not None
     assert meta["method"] == "PROBE"
     assert meta["applied_rotation_deg"] == 90
+    assert meta["probe_rotation_deg"] == 90
     assert abs(meta["canthus_roll_deg"]) <= 15.0
 
 

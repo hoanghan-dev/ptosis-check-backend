@@ -71,7 +71,8 @@ def _get_canvas_configs(w: int, h: int) -> List[Tuple[int, int, int, int, str]]:
 
 def classify_input_image(image_bgr: np.ndarray) -> Tuple[InputType, Dict[str, Any]]:
     """
-    Phân loại dạng ảnh đầu vào thông qua Bộ lọc Đa Tiêu chí (Cascaded Router per Risk 1):
+    Đề xuất nhánh xử lý; kết quả không xác nhận anatomical/measurement eligibility.
+    Không sử dụng tỷ lệ ảnh hoặc chế độ người dùng chọn để xác nhận có mắt.
     1. Kiểm tra mảng ảnh hợp lệ trong RAM.
     2. Giai đoạn 1: MediaPipe FaceMesh Probe trực tiếp trên ảnh gốc.
        Nếu nhận diện đủ 478 mốc và cấu trúc khuôn mặt hoàn chỉnh (có cằm, sống mũi) -> FULL_FACE.
@@ -102,10 +103,11 @@ def classify_input_image(image_bgr: np.ndarray) -> Tuple[InputType, Dict[str, An
         if len(face_lms) >= 478:
             chin_y = face_lms[LANDMARK_CHIN].y * h
             nose_y = face_lms[LANDMARK_NOSE_TIP].y * h
-            # Nếu mốc cằm ở dưới sống mũi, xác nhận đây là ảnh toàn mặt hoặc bán thân mặt
+            # Chỉ đề xuất nhánh toàn mặt; caller vẫn phải kiểm định ảnh và mốc mắt.
             if chin_y > nose_y:
                 return InputType.FULL_FACE, {
                     "method": "FACEMESH_DIRECT",
+                    "classification_scope": "ROUTING_CANDIDATE",
                     "aspect_ratio": aspect_ratio,
                     "landmarks_count": len(face_lms),
                 }
@@ -153,6 +155,7 @@ def classify_input_image(image_bgr: np.ndarray) -> Tuple[InputType, Dict[str, An
                     ]
                     return InputType.DUAL_EYE_CROP, {
                         "method": "CANVAS_INJECTION",
+                        "classification_scope": "ROUTING_CANDIDATE",
                         "canvas_config": label,
                         "aspect_ratio": aspect_ratio,
                         "iris_od": [round(float(x_od), 1), round(float(y_od), 1)],

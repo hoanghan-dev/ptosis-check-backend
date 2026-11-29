@@ -58,6 +58,17 @@ class EyeRoi:
     canonical_eyelid_contour: Optional[List[Tuple[float, float]]] = None
     canonical_upper_lid_arc: Optional[List[Tuple[float, float]]] = None
     canonical_lower_lid_arc: Optional[List[Tuple[float, float]]] = None
+    confidence_kind: str = "HEURISTIC_SCORE_NOT_PROBABILITY"
+
+    @property
+    def localization_source(self) -> str:
+        if self.method == "FACEMESH_MESH_EYES":
+            return "MEDIAPIPE"
+        if self.method in {"PAIRED_CASCADE_FALLBACK", "PAIRED_CASCADE_SEED_REFINED"}:
+            return "HAAR_CASCADE"
+        if self.method == "BILATERAL_SPLIT_SEED_REFINED":
+            return "BILATERAL_SPLIT_HYPOTHESIS"
+        return "UNAVAILABLE"
 
 
 @dataclass
@@ -69,6 +80,14 @@ class BilateralEyeRoiResult:
     image_type: str
     is_valid: bool
     status_message: str
+
+    @property
+    def has_bilateral_detection_evidence(self) -> bool:
+        # Detection provenance is necessary, not proof of clinical suitability.
+        detected = {"MEDIAPIPE", "HAAR_CASCADE"}
+        return self.is_valid and all(
+            eye.localization_source in detected for eye in (self.od, self.os)
+        )
 
 
 def _conv_block(in_channels: int, out_channels: int) -> nn.Sequential:
@@ -552,8 +571,8 @@ def extract_bilateral_eye_rois(
                 os=os_roi,
                 detection_method="eye_crop_bilateral_split",
                 image_type="eye_crop",
-                is_valid=True,
-                status_message="Trích xuất ROI hai mắt thành công qua phân chia đối xứng và tinh chỉnh hạt giống.",
+                is_valid=False,
+                status_message="Chỉ có giả thuyết ROI chia đôi ảnh; chưa phát hiện được cả hai mắt.",
             )
 
     # Không xác định được hai mắt

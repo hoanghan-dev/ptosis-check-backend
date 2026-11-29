@@ -106,6 +106,8 @@ class EyelidSegmentationResult:
     confidence_score: float = 0.95
     warning_flags: List[str] = field(default_factory=list)
     is_valid: bool = True
+    landmark_source: str = "UNAVAILABLE"
+    confidence_kind: str = "HEURISTIC_SCORE_NOT_PROBABILITY"
 
 
 def _smooth_eyelid_curve(points: List[List[float]], is_upper: bool) -> List[List[float]]:
@@ -432,6 +434,7 @@ def segment_eyelid_margins(
         confidence_score=0.98 if has_canonical else 0.95,
         warning_flags=warning_flags,
         is_valid=True,
+        landmark_source="MEDIAPIPE" if has_canonical else "EYELID_UNET",
     )
 
 
@@ -517,4 +520,6 @@ def refine_margin_for_reference_point(
         confidence_score=eyelid_res.confidence_score,
         warning_flags=warning_flags,
         is_valid=eyelid_res.is_valid,
+        landmark_source=eyelid_res.landmark_source,
+        confidence_kind=eyelid_res.confidence_kind,
     )

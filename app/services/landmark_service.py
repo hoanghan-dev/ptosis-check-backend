@@ -48,6 +48,17 @@ LANDMARK_IRIS_CENTER_OS = 473
 LANDMARK_IRIS_EDGE_OS_MEDIAL = 474
 LANDMARK_IRIS_EDGE_OS_LATERAL = 476
 
+# Mốc khóe mắt và đỉnh/đáy mi mắt phục vụ kiểm định và thang đo đối bên
+LANDMARK_RIGHT_EYE_OUTER = 33
+LANDMARK_RIGHT_EYE_INNER = 133
+LANDMARK_RIGHT_EYE_TOP = 159
+LANDMARK_RIGHT_EYE_BOTTOM = 145
+
+LANDMARK_LEFT_EYE_OUTER = 263
+LANDMARK_LEFT_EYE_INNER = 362
+LANDMARK_LEFT_EYE_TOP = 386
+LANDMARK_LEFT_EYE_BOTTOM = 374
+
 # Mốc bờ mi trên (Upper eyelid margin landmarks)
 # OD: khóe ngoài 33 -> 160 -> 158 -> đỉnh bờ mi 159 -> 157 -> 173 -> khóe trong 133
 LANDMARKS_UPPER_EYELID_OD = [33, 160, 158, 159, 157, 173, 133]
@@ -84,6 +95,9 @@ class LandmarkResult:
     eyebrow_od: List[Tuple[float, float]]
     eyebrow_os: List[Tuple[float, float]]
     warning_flags: List[str] = field(default_factory=list)
+    landmark_source: str = "UNAVAILABLE"
+    iris_source_od: str = "UNAVAILABLE"
+    iris_source_os: str = "UNAVAILABLE"
 
 
 def detect_landmarks(image_bgr: np.ndarray, is_eye_crop: bool = False) -> LandmarkResult:
@@ -166,8 +180,57 @@ def detect_landmarks(image_bgr: np.ndarray, is_eye_crop: bool = False) -> Landma
     hvid_asymmetry_ratio = abs(hvid_od_px - hvid_os_px) / max(max_hvid, 1e-6)
     is_hvid_biologically_consistent = hvid_asymmetry_ratio <= settings.IRIS_MAX_BILATERAL_DIFF_RATIO
 
-    warning_flags = []
+    contralateral_fallback_applied = False
     if not is_hvid_biologically_consistent:
+        # Cơ chế Contralateral HVID Scale Fallback (Proposal A) cho sụp mí một bên
+        p33 = landmarks_px[LANDMARK_RIGHT_EYE_OUTER]
+        p263 = landmarks_px[LANDMARK_LEFT_EYE_OUTER]
+        p133 = landmarks_px[LANDMARK_RIGHT_EYE_INNER]
+        p362 = landmarks_px[LANDMARK_LEFT_EYE_INNER]
+        roll_lat = float(np.degrees(np.arctan2(p263[1] - p33[1], p263[0] - p33[0])))
+        roll_med = float(np.degrees(np.arctan2(p362[1] - p133[1], p362[0] - p133[0])))
+        roll_2d = float((roll_lat + roll_med) / 2.0)
+        max_roll = getattr(settings, "MAX_ROLL_DEG", 5.0) if not is_eye_crop else getattr(settings, "PERIOCULAR_MAX_ROLL_DEG", 7.0)
+
+        p_top_od = landmarks_px[LANDMARK_RIGHT_EYE_TOP]
+        p_bot_od = landmarks_px[LANDMARK_RIGHT_EYE_BOTTOM]
+        width_od = float(np.linalg.norm(p33 - p133))
+        height_od = float(np.linalg.norm(p_top_od - p_bot_od))
+        aperture_od = height_od / max(width_od, 1.0)
+
+        p_top_os = landmarks_px[LANDMARK_LEFT_EYE_TOP]
+        p_bot_os = landmarks_px[LANDMARK_LEFT_EYE_BOTTOM]
+        width_os = float(np.linalg.norm(p263 - p362))
+        height_os = float(np.linalg.norm(p_top_os - p_bot_os))
+        aperture_os = height_os / max(width_os, 1.0)
+
+        min_scale = getattr(settings, "PERIOCULAR_MIN_SCALE_FACTOR", 0.015)
+        max_scale = getattr(settings, "PERIOCULAR_MAX_SCALE_FACTOR", 0.60)
+
+        if abs(roll_2d) <= max_roll:
+            if (
+                hvid_od_px > hvid_os_px
+                and aperture_od >= settings.MIN_EYE_APERTURE_RATIO
+                and min_scale <= scale_factor_od <= max_scale
+            ):
+                hvid_os_px = hvid_od_px
+                scale_factor_os = scale_factor_od
+                is_hvid_biologically_consistent = True
+                contralateral_fallback_applied = True
+            elif (
+                hvid_os_px > hvid_od_px
+                and aperture_os >= settings.MIN_EYE_APERTURE_RATIO
+                and min_scale <= scale_factor_os <= max_scale
+            ):
+                hvid_od_px = hvid_os_px
+                scale_factor_od = scale_factor_os
+                is_hvid_biologically_consistent = True
+                contralateral_fallback_applied = True
+
+    warning_flags = []
+    if contralateral_fallback_applied:
+        warning_flags.append("CONTRALATERAL_SCALE_APPLIED")
+    elif not is_hvid_biologically_consistent:
         warning_flags.append("HVID_ASYMMETRY_EXCEEDED")
 
     # Kiểm tra tính khả thi của hệ số quy đổi (hỗ trợ cả ảnh crop cận cảnh và ảnh toàn mặt)
@@ -187,6 +250,9 @@ def detect_landmarks(image_bgr: np.ndarray, is_eye_crop: bool = False) -> Landma
     eyebrow_os = [(float(landmarks_px[i, 0]), float(landmarks_px[i, 1])) for i in LANDMARKS_EYEBROW_OS]
 
     return LandmarkResult(
+        landmark_source="MEDIAPIPE_DIRECT",
+        iris_source_od="MEDIAPIPE",
+        iris_source_os="MEDIAPIPE",
         landmarks_px=landmarks_px,
         iris_center_od=iris_center_od,
         iris_center_os=iris_center_os,
@@ -194,8 +260,8 @@ def detect_landmarks(image_bgr: np.ndarray, is_eye_crop: bool = False) -> Landma
         limbus_horizontal_os=limbus_horizontal_os,
         hvid_od_px=round(hvid_od_px, 2),
         hvid_os_px=round(hvid_os_px, 2),
-        scale_factor_od=round(scale_factor_od, 4),
-        scale_factor_os=round(scale_factor_os, 4),
+        scale_factor_od=scale_factor_od,
+        scale_factor_os=scale_factor_os,
         hvid_asymmetry_ratio=round(hvid_asymmetry_ratio, 4),
         is_hvid_biologically_consistent=is_hvid_biologically_consistent,
         upper_eyelid_od=upper_eyelid_od,

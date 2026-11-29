@@ -122,18 +122,39 @@ def _get_tight_eye_crop() -> np.ndarray:
     img = cv2.imread(str(SAMPLE_IMAGE_PATH))
     h, w = img.shape[:2]
     # Cắt vừa khít dải mắt từ bờ chân mày đến bờ mi dưới
-    y1, y2 = int(h * 0.38), int(h * 0.51)
+    # Original 0.38:0.51 cut through the eyes; keep the whole palpebral region.
+    y1, y2 = int(h * 0.44), int(h * 0.57)
     x1, x2 = int(w * 0.20), int(w * 0.80)
     return img[y1:y2, x1:x2].copy()
 
 
 def test_tight_eye_crop_passes_via_deep_learning_fallback():
-    """Kiểm thử ảnh crop mắt cắt rất sát (FaceMesh không bắt được mặt) vẫn đạt Quality Gate qua Deep Learning Fallback."""
+    """Crop đầy đủ hai mắt phải còn đường kiểm định; không bắt buộc một backend detector cụ thể."""
     tight_crop = _get_tight_eye_crop()
     res = evaluate_quality(tight_crop, image_type="eye_crop")
     assert res.passed is True, f"Ảnh crop sát phải đạt chuẩn qua Fallback nhưng bị từ chối: {res.rejection_reason}"
     assert res.pose is not None
     assert abs(res.pose.roll) <= settings.MAX_ROLL_DEG
+
+
+def test_incomplete_eye_crop_is_not_rescued():
+    """Preserve the old crop as a negative case: it cuts off the lower eye regions."""
+    image = cv2.imread(str(SAMPLE_IMAGE_PATH))
+    h, w = image.shape[:2]
+    crop = image[int(h * 0.38):int(h * 0.51), int(w * 0.20):int(w * 0.80)].copy()
+    quality = evaluate_quality(crop, image_type="eye_crop")
+    assert not quality.passed
+    ok, encoded = cv2.imencode(".jpg", crop)
+    assert ok
+    response = client.post(
+        "/api/v1/screening/analyze",
+        files={"file": ("incomplete.jpg", encoded.tobytes(), "image/jpeg")},
+        data={"image_type": "eye_crop"},
+    )
+    assert response.status_code == 422
+    assert response.json()["error_code"] == "QUALITY_GATE_REJECTED"
+    for field in ("measurements", "triage_result", "annotated_overlay_coordinates"):
+        assert field not in response.json()
 
 
 def test_tight_eye_crop_endpoint_integration():

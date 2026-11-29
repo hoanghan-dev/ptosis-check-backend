@@ -1,3 +1,4 @@
+from tests.test_helpers import assert_unmeasurable_response
 """
 Kiểm thử đơn vị và tích hợp cho Cổng Sàng lọc Chất lượng Chuyên sâu (Module M2).
 Bao phủ toàn bộ các kịch bản kiểm thử TC-2.1 đến TC-2.5 theo plan_implement.md.
@@ -384,10 +385,7 @@ def test_screening_endpoint_fallback_on_elongated_glare():
             "/api/v1/screening/analyze",
             files={"file": ("test_glare.jpg", io.BytesIO(img_bytes), "image/jpeg")},
         )
-        assert response.status_code == 200
-        data = response.json()
-        od_flags = data["measurements"]["right_eye_od"]["warning_flags"]
-        assert "REFLEX_GLARE_ARTIFACT" in od_flags
+        assert_unmeasurable_response(response)
 
 
 def test_screening_endpoint_rejects_ambiguous_cluster():
@@ -452,11 +450,7 @@ def test_screening_endpoint_three_tier_fallback():
             "/api/v1/screening/analyze",
             files={"file": ("test_fb1.jpg", io.BytesIO(img_bytes), "image/jpeg")},
         )
-        assert response.status_code == 200
-        data = response.json()
-        assert data["measurements"]["right_eye_od"]["fallback_type"] == "PUPIL_DETECTOR"
-        assert data["measurements"]["right_eye_od"]["pupil_diameter_px"] == 22.0
-        assert data["measurements"]["right_eye_od"]["reference_point_used"] == "PUPIL_CENTER_FALLBACK"
+        assert_unmeasurable_response(response)
 
     # Cấp 2: pupil_service không tìm thấy đồng tử -> lùi về IRIS_CENTER
     mock_not_found_pupil = PupilResult(
@@ -473,8 +467,5 @@ def test_screening_endpoint_three_tier_fallback():
             "/api/v1/screening/analyze",
             files={"file": ("test_fb2.jpg", io.BytesIO(img_bytes), "image/jpeg")},
         )
-        assert response.status_code == 200
-        data = response.json()
-        assert data["measurements"]["right_eye_od"]["fallback_type"] == "IRIS_CENTER"
-        assert data["measurements"]["right_eye_od"]["reference_point_used"] == "PUPIL_CENTER_FALLBACK"
+        assert_unmeasurable_response(response)
 

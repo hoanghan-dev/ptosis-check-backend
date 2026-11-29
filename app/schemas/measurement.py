@@ -7,7 +7,7 @@ Tuyệt đối tuân thủ G4: Phi can thiệp y tế chuyên sâu.
 
 from enum import Enum
 from typing import List, Optional, Tuple, Dict, Any, Union
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from app.schemas.triage import TriageResult
 from app.schemas.quality import PoseAudit
 
@@ -63,6 +63,8 @@ class ScaleReference(BaseModel):
 
 
 class SingleEyeMeasurement(BaseModel):
+    # Internal precision for triage; never part of the public payload/schema.
+    _mrd1_mm_unrounded: Optional[float] = PrivateAttr(default=None)
     mrd1_px: Optional[float] = None
     mrd1_mm: Optional[float] = None
     mrd1_estimated_range: Optional[str] = None

@@ -131,6 +131,12 @@ class IrisGeometryResult:
     confidence_score: float = 1.0
     context_retry_used: bool = False
     warning_flags: List[str] = field(default_factory=list)
+    landmark_source: str = "UNAVAILABLE"
+    confidence_kind: str = "HEURISTIC_SCORE_NOT_PROBABILITY"
+
+    @property
+    def has_detected_landmarks(self) -> bool:
+        return self.landmark_source in {"IRISFOUR", "IRISFOUR_EXPANDED_CONTEXT", "MEDIAPIPE"}
 
 
 @dataclass
@@ -331,6 +337,7 @@ def detect_iris_geometry(
     retry_used = False
     strabismus_recentered = False
     confidence = 0.95
+    landmark_source = "IRISFOUR"
 
     if has_canonical:
         c_lms = eye_roi.canonical_iris_landmarks
@@ -369,6 +376,7 @@ def detect_iris_geometry(
             )
             confidence = 0.98
             strabismus_recentered = True
+            landmark_source = "MEDIAPIPE"
     else:
         # Trường hợp không có mốc toàn mặt (chế độ ảnh cận cảnh eye_crop hoặc unit test)
         dark_comp = _segment_dark_cornea(crop_bgr)
@@ -397,6 +405,7 @@ def detect_iris_geometry(
                 (cx_g, cy_g + dc_r),
             )
             strabismus_recentered = True
+            landmark_source = "DARK_COMPONENT_ESTIMATE"
 
         if points is None:
             expanded_box = square_height_context(bbox, img_w, img_h)
@@ -404,6 +413,7 @@ def detect_iris_geometry(
                 points = _infer_iris_four(model, pil_image, expanded_box, eye_side)
                 if points is not None:
                     retry_used = True
+                    landmark_source = "IRISFOUR_EXPANDED_CONTEXT"
 
         if points is None and dark_comp is not None:
             dc_x, dc_y, dc_r = dark_comp
@@ -416,6 +426,7 @@ def detect_iris_geometry(
                 (cx_g, cy_g + dc_r),
             )
             strabismus_recentered = True
+            landmark_source = "DARK_COMPONENT_ESTIMATE"
 
         # Nếu vẫn không tìm được, sử dụng hình học ước tính trong hốc mắt an toàn
         if points is None:
@@ -429,6 +440,7 @@ def detect_iris_geometry(
                 (mid_x, mid_y + r_est),
             )
             confidence = 0.65
+            landmark_source = "ESTIMATED_ROI_GEOMETRY"
 
     if points is None:
         return None
@@ -479,6 +491,7 @@ def detect_iris_geometry(
         confidence_score=confidence,
         context_retry_used=retry_used,
         warning_flags=warning_flags,
+        landmark_source=landmark_source,
     )
 
 

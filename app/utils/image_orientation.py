@@ -175,6 +175,7 @@ def decode_and_orient_image(contents: bytes) -> Tuple[Optional[np.ndarray], Dict
         return best_img, {
             "applied_rotation_deg": total_rotation,
             "method": "PROBE",
+            "probe_rotation_deg": best_candidate_deg,
             "exif_orientation": exif_orientation,
             "canthus_roll_deg": best_roll,
         }

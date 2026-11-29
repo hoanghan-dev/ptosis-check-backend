@@ -1,22 +1,11 @@
-"""
-Dịch vụ Phân tầng Nguy cơ Ưu tiên Bất đối xứng (Module M7: Enhanced Asymmetry-First Triage Engine).
-Triển khai cây quyết định lâm sàng 3 mức (TIER_A, TIER_B, TIER_C) dựa trên:
-- Ngoại lệ chốt chặn an toàn (Fail-Safe Overrides):
-  + Bờ mi che lấp trục thị giác / che lấp phản quang (OCCLUDED_BY_LID hoặc MRD1 <= 0) -> Mức C.
-  + Sụp mi nặng che lấp trục nhìn cực hạn ở một hoặc hai mắt: min(MRD1) < 1.0 mm -> Mức C.
-  + Thiếu phản quang do chất lượng ảnh / thiếu flash (NOT_VISIBLE_QUALITY / INDETERMINATE):
-    Không tự động gán TIER_C (tránh báo động giả per Risk 4 / Payload 5) -> Mức B (khuyến nghị chụp lại có flash).
-- Căn cứ ưu tiên cao nhất (Bất đối xứng hai bên delta_MRD1):
-  + Tiêu chí ưu tiên: delta_MRD1 > 2.0 mm -> Mức C (lúc này mới xét chi tiết MRD1 2 mắt để phân định mức độ).
-  + Tiêu chí ranh giới: 1.5 mm < delta_MRD1 <= 2.0 mm HOẶC delta_Brow > 8.0 px -> Mức B.
-  + Sinh lý bình thường: delta_MRD1 <= 1.5 mm VÀ min(MRD1) >= 1.0 mm -> Mức A (hoặc Mức B nếu nhướng mày bù trừ).
+"""Triage for eligible bilateral corneal-reflex measurements only.
 
-Tuân thủ tuyệt đối:
-- G3 (Asymmetry-First Priority & Clinical Fail-Safe)
-- G4 (Non-Diagnostic Safety: Tuyệt đối không dùng từ ngữ thuộc danh mục cấm)
+Unmeasurable/undetermined inputs have no tier. Approved absolute and bilateral
+rules are preserved; raw asymmetry uses <1.5 A, [1.5, 2.0) B, >=2.0 C.
 """
 
 from typing import List, Optional
+import math
 from app.core.config import settings
 from app.schemas.measurement import ReflexVisibilityEnum
 from app.schemas.triage import ScreeningTier, TriageFlags, TriageResult
@@ -41,7 +30,7 @@ RECOMMENDATION_TIER_B = (
 )
 
 DESCRIPTION_TIER_C = (
-    "Ghi nhận bờ mi trên che phủ đáng kể trục thị giác hoặc có sự bất đối xứng rõ rệt giữa hai mắt."
+    "Các số đo MRD1 đủ điều kiện đạt tiêu chí khuyến cáo thăm khám chuyên khoa mắt."
 )
 RECOMMENDATION_TIER_C = (
     "Khuyến nghị bạn sớm đến cơ sở y tế chuyên khoa mắt để được thăm khám trực tiếp và tư vấn phù hợp."
@@ -58,12 +47,12 @@ def evaluate_triage(
     od_mrd1_mm: Optional[float],
     os_mrd1_mm: Optional[float],
     delta_mrd1_mm: Optional[float] = None,
-    delta_brow_px: float = 0.0,
+    delta_brow_px: Optional[float] = None,
     reflex_visibility_od: ReflexVisibilityEnum = ReflexVisibilityEnum.VISIBLE,
     reflex_visibility_os: ReflexVisibilityEnum = ReflexVisibilityEnum.VISIBLE,
     is_pupil_fallback_used: bool = False,
     is_reflex_occluded: Optional[bool] = None,
-) -> TriageResult:
+) -> Optional[TriageResult]:
     """
     Đánh giá phân tầng nguy cơ sàng lọc hình thái mi mắt theo cây quyết định 3 mức:
     Mức A (Không phát hiện bất thường), Mức B (Dấu hiệu nghi ngờ / Cần chụp lại), Mức C (Khuyến nghị khám chuyên khoa).
@@ -81,163 +70,46 @@ def evaluate_triage(
     Returns:
         TriageResult: Đối tượng chứa mức phân tầng, mã lý do kích hoạt, mô tả, khuyến nghị và cờ an toàn.
     """
-    od_val = float(od_mrd1_mm) if od_mrd1_mm is not None else None
-    os_val = float(os_mrd1_mm) if os_mrd1_mm is not None else None
+    # Only eligible bilateral reflex-based measurements can reach clinical rules.
+    # Missing reflex/occlusion flags are not independent anatomical evidence.
+    try:
+        if od_mrd1_mm is None or os_mrd1_mm is None:
+            return None
+        od_val, os_val = float(od_mrd1_mm), float(os_mrd1_mm)
+        if not math.isfinite(od_val) or not math.isfinite(os_val):
+            return None
+        if delta_brow_px is not None and not math.isfinite(float(delta_brow_px)):
+            return None
+    except (ValueError, TypeError):
+        return None
+    if (
+        reflex_visibility_od != ReflexVisibilityEnum.VISIBLE
+        or reflex_visibility_os != ReflexVisibilityEnum.VISIBLE
+        or is_pupil_fallback_used
+        or is_reflex_occluded is True
+    ):
+        return None
+    # Recompute from raw MRD1: never trust a rounded/stale caller-supplied delta.
+    delta_mrd1_mm = abs(os_val - od_val)
+    min_mrd1 = min(od_val, os_val)
+    delta_brow_px = float(delta_brow_px) if delta_brow_px is not None else 0.0
 
-    # Tính toán an toàn độ chênh lệch delta_mrd1_mm
-    if delta_mrd1_mm is None:
-        if od_val is not None and os_val is not None:
-            delta_mrd1_mm = round(abs(os_val - od_val), 2)
-        else:
-            delta_mrd1_mm = None
-    else:
-        delta_mrd1_mm = round(float(delta_mrd1_mm), 2)
-
-    min_mrd1 = None
-    if od_val is not None and os_val is not None:
-        min_mrd1 = min(od_val, os_val)
-    elif od_val is not None:
-        min_mrd1 = od_val
-    elif os_val is not None:
-        min_mrd1 = os_val
-
-    # Xác định bằng chứng giải phẫu che lấp bờ mi (OCCLUDED_BY_LID)
-    is_lid_occluded_od = reflex_visibility_od == ReflexVisibilityEnum.OCCLUDED_BY_LID
-    is_lid_occluded_os = reflex_visibility_os == ReflexVisibilityEnum.OCCLUDED_BY_LID
-
-    # Tương thích ngược: nếu cờ is_reflex_occluded được truyền vào là True
-    if is_reflex_occluded is True:
-        if not is_lid_occluded_od and not is_lid_occluded_os:
-            if od_val is None and os_val is not None:
-                is_lid_occluded_od = True
-            elif os_val is None and od_val is not None:
-                is_lid_occluded_os = True
-            else:
-                is_lid_occluded_od = True
-
-    # Ngoại lệ lập tức để mức C: bờ mi che lấp reflex hoặc MRD1 âm / bằng 0
-    is_any_lid_occluded = is_lid_occluded_od or is_lid_occluded_os or (min_mrd1 is not None and min_mrd1 <= 0.0)
-
-    # =========================================================================
-    # GIAI ĐOẠN 0: NGOẠI LỆ CHỐT CHẶN AN TOÀN TUYỆT ĐỐI (FAIL-SAFE OVERRIDE)
-    # =========================================================================
-
-    # -------------------------------------------------------------------------
-    # Ngoại lệ 0.1: Bờ mi che lấp hoàn toàn phản quang / trục thị giác (MRD1 <= 0 hoặc OCCLUDED) -> MỨC C
-    # -------------------------------------------------------------------------
-    if is_any_lid_occluded:
-        trigger_reasons = ["REFLEX_OCCLUDED_SEVERE"]
-        is_brow_compensation = delta_brow_px > settings.BROW_ASYMMETRY_THRESHOLD_PX
-
-        if is_lid_occluded_od != is_lid_occluded_os:
-            trigger_reasons.append("UNILATERAL_VISUAL_AXIS_OBSTRUCTION")
-
-        if is_brow_compensation:
-            trigger_reasons.append("BROW_COMPENSATION_SUSPECTED")
-
-        if is_lid_occluded_od and not is_lid_occluded_os:
-            comp_suffix = ", kèm dấu hiệu nhướng cung mày bù trừ rõ rệt." if is_brow_compensation else "."
-            desc = (
-                f"Ghi nhận bờ mi trên mắt phải che phủ đáng kể qua trục thị giác khiến không thể xác định "
-                f"phản quang giác mạc{comp_suffix}"
-            )
-        elif is_lid_occluded_os and not is_lid_occluded_od:
-            comp_suffix = ", kèm dấu hiệu nhướng cung mày bù trừ rõ rệt." if is_brow_compensation else "."
-            desc = (
-                f"Ghi nhận bờ mi trên mắt trái che phủ đáng kể qua trục thị giác khiến không thể xác định "
-                f"phản quang giác mạc{comp_suffix}"
-            )
-        else:
-            comp_suffix = " Kèm dấu hiệu nhướng cung mày bù trừ rõ rệt." if is_brow_compensation else ""
-            desc = (
-                f"Ghi nhận bờ mi trên che phủ đáng kể qua trục thị giác ở cả hai mắt khiến không thể xác định "
-                f"phản quang giác mạc.{comp_suffix}"
-            )
-
-        recommendation = (
-            "Khuyến nghị bạn sớm đến cơ sở y tế chuyên khoa mắt để được thăm khám trực tiếp "
-            "và đánh giá chuyên sâu chức năng mở mi."
-        )
-
-        is_bilateral_severe = bool(
-            (od_val is not None and os_val is not None and od_val <= 0.0 and os_val <= 0.0)
-            or (is_lid_occluded_od and is_lid_occluded_os)
-        )
-
-        flags = TriageFlags(
-            is_bilateral_severe_triggered=is_bilateral_severe,
-            is_brow_compensation_detected=is_brow_compensation,
-            is_pupil_fallback_used=is_pupil_fallback_used,
-        )
+    # Preserve the approved non-positive absolute-value override and its
+    # bilateral flag, without calling it independently confirmed occlusion.
+    if min_mrd1 <= 0.0:
+        bilateral = od_val <= 0.0 and os_val <= 0.0
+        brow = delta_brow_px > settings.BROW_ASYMMETRY_THRESHOLD_PX
         return TriageResult(
             tier=ScreeningTier.TIER_C,
-            trigger_reasons=trigger_reasons,
-            description_vi=desc,
-            recommendation_vi=recommendation,
+            trigger_reasons=["MEASURED_NONPOSITIVE_MRD1"],
+            description_vi=DESCRIPTION_TIER_C,
+            recommendation_vi=RECOMMENDATION_TIER_C,
             safety_disclaimer_vi=SAFETY_DISCLAIMER_VI,
-            is_bilateral_severe_triggered=is_bilateral_severe,
-            flags=flags,
+            is_bilateral_severe_triggered=bilateral,
+            flags=TriageFlags(is_bilateral_severe_triggered=bilateral, is_brow_compensation_detected=brow),
         )
 
-    # -------------------------------------------------------------------------
-    # Ngoại lệ 0.2: Mất phản quang do chất lượng chụp / thiếu flash (Risk 4 / Payload 5) -> MỨC B
-    # -------------------------------------------------------------------------
-    is_quality_od = (
-        reflex_visibility_od in [ReflexVisibilityEnum.NOT_VISIBLE_QUALITY, ReflexVisibilityEnum.INDETERMINATE]
-        or od_val is None
-    )
-    is_quality_os = (
-        reflex_visibility_os in [ReflexVisibilityEnum.NOT_VISIBLE_QUALITY, ReflexVisibilityEnum.INDETERMINATE]
-        or os_val is None
-    )
-
-    if is_quality_od and is_quality_os:
-        desc = (
-            "Không phát hiện điểm phản xạ ánh sáng trên giác mạc ở cả hai mắt do thiếu sáng hoặc "
-            "không có ánh đèn trực diện, bờ mi vẫn ở vị trí bình thường."
-        )
-        rec = (
-            "Vui lòng chụp lại ảnh có bật đèn flash của điện thoại ở khoảng cách 50-70cm để "
-            "thuật toán đo đạc chính xác phản quang."
-        )
-        flags = TriageFlags(
-            is_bilateral_severe_triggered=False,
-            is_brow_compensation_detected=False,
-            is_pupil_fallback_used=is_pupil_fallback_used,
-        )
-        return TriageResult(
-            tier=ScreeningTier.TIER_B,
-            trigger_reasons=["REFLEX_NOT_VISIBLE_INDETERMINATE_QUALITY"],
-            description_vi=desc,
-            recommendation_vi=rec,
-            safety_disclaimer_vi=SAFETY_DISCLAIMER_VI,
-            is_bilateral_severe_triggered=False,
-            flags=flags,
-        )
-
-    if is_quality_od or is_quality_os:
-        desc = (
-            "Một bên mắt không xác định được phản quang rõ ràng do góc sáng hoặc thiếu tương phản. "
-            "Mắt còn lại ở giới hạn ghi nhận được."
-        )
-        rec = (
-            "Vui lòng chụp lại ảnh có bật đèn flash trực diện để hệ thống đo đạc chính xác cả hai bên mắt."
-        )
-        flags = TriageFlags(
-            is_bilateral_severe_triggered=False,
-            is_brow_compensation_detected=False,
-            is_pupil_fallback_used=is_pupil_fallback_used,
-        )
-        return TriageResult(
-            tier=ScreeningTier.TIER_B,
-            trigger_reasons=["INDETERMINATE_IMAGE_QUALITY"],
-            description_vi=desc,
-            recommendation_vi=rec,
-            safety_disclaimer_vi=SAFETY_DISCLAIMER_VI,
-            is_bilateral_severe_triggered=False,
-            flags=flags,
-        )
-
+    # Existing approved absolute/bilateral rules remain below.
     # -------------------------------------------------------------------------
     # Ngoại lệ 0.3: Sụp mi nặng che lấp trục nhìn cực hạn (< 1.0 mm hoặc cả 2 mắt < 1.5 mm) -> MỨC C
     # -------------------------------------------------------------------------
@@ -291,8 +163,8 @@ def evaluate_triage(
     # Nhánh 1.1: BẤT ĐỐI XỨNG RÕ RỆT (delta_MRD1 > 2.0 mm) -> MỨC C
     # Lúc này MỚI XÉT đến chỉ số MRD1 của 2 mắt để phân định mức độ
     # -------------------------------------------------------------------------
-    if delta_mrd1_mm is not None and delta_mrd1_mm > settings.BORDERLINE_ASYMMETRY_MAX_MM:
-        trigger_reasons = ["SIGNIFICANT_ASYMMETRY_OVER_2MM"]
+    if delta_mrd1_mm >= settings.BORDERLINE_ASYMMETRY_MAX_MM:
+        trigger_reasons = ["SIGNIFICANT_ASYMMETRY_AT_LEAST_2MM"]
         if min_mrd1 is not None and min_mrd1 < settings.ABSOLUTE_SEVERE_MRD1_MM:  # min(MRD1) < 2.0 mm
             trigger_reasons.append("UNILATERAL_SEVERE_MRD1_UNDER_2MM")
 
@@ -318,7 +190,7 @@ def evaluate_triage(
     # -------------------------------------------------------------------------
     # Nhánh 1.2: BẤT ĐỐI XỨNG RANH GIỚI (1.5 mm < delta_MRD1 <= 2.0 mm) -> MỨC B
     # -------------------------------------------------------------------------
-    if delta_mrd1_mm is not None and delta_mrd1_mm > settings.PHYSIOLOGICAL_ASYMMETRY_MAX_MM:
+    if delta_mrd1_mm >= settings.PHYSIOLOGICAL_ASYMMETRY_MAX_MM:
         trigger_reasons = ["BORDERLINE_ASYMMETRY"]
         is_brow_compensation = delta_brow_px > settings.BROW_ASYMMETRY_THRESHOLD_PX
         if is_brow_compensation:

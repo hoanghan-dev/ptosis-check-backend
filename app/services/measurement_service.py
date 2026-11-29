@@ -14,6 +14,7 @@ Tuân thủ tuyệt đối G2 (In-Memory Zero-Retention) và G4 (Non-Diagnostic 
 """
 
 from typing import Any, List, Optional, Tuple, Union
+import math
 import numpy as np
 
 from app.core.config import settings
@@ -30,7 +31,7 @@ from app.services.eyelid_model_service import EyelidSegmentationResult
 from app.services.iris_model_service import IrisGeometryResult
 from app.services.landmark_service import LandmarkResult
 from app.services.reflex_model_service import ReflexModelResult
-from app.services.reflex_service import ReflexResult
+from app.services.reflex_service import ReflexResult, ReflexDetectionStatus
 
 PHYSIOLOGICAL_MRD1_MAX_MM: float = 6.0
 PHYSIOLOGICAL_MRD1_MIN_MM: float = -2.0
@@ -67,8 +68,12 @@ def _calculate_single_eye_confidence(
         c_bo_mi = getattr(margin_res, "confidence_score", 1.0 if getattr(margin_res, "is_gradient_refined", False) else 0.70)
     if reflex_res is not None:
         c_phan_quang = getattr(reflex_res, "confidence_score", 1.0)
+    if not all(math.isfinite(float(value)) for value in (c_bo_mi, c_phan_quang, hvid_asymmetry_ratio)):
+        return 0.0
     # 1. Chất lượng ảnh (Q_anh)
     sharp = sharpness_score if sharpness_score is not None else 100.0
+    if not math.isfinite(float(sharp)):
+        return 0.0
     q_anh = float(np.clip(sharp / 100.0, 0.50, 1.0))
 
     # 4. Tính nhất quán sinh học mống mắt (G_nhat_quan)
@@ -119,6 +124,57 @@ def compute_measurements(
     Returns:
         Tuple chứa MeasurementsContainer và BilateralComparison.
     """
+    # A localization fallback is never a corneal-reflex measurement. Reject
+    # missing/non-finite prerequisites before any default coordinates are used.
+    def unavailable(reason):
+        def eye():
+            return SingleEyeMeasurement(
+                reference_point_used="NONE", status=MeasurementStatusEnum.MEASUREMENT_UNAVAILABLE,
+                confidence_score=0.0, warning_flags=[reason],
+                reflex_visibility=ReflexVisibilityEnum.INDETERMINATE,
+            )
+        return MeasurementsContainer(right_eye_od=eye(), left_eye_os=eye()), BilateralComparison(
+            asymmetry_classification="UNKNOWN",
+        )
+
+    if (landmarks is None and (iris_od is None or iris_os is None)) or margin_od is None or margin_os is None:
+        return unavailable("INSUFFICIENT_ANATOMICAL_EVIDENCE")
+    if landmarks is not None:
+        contours = (landmarks.upper_eyelid_od, landmarks.lower_eyelid_od, landmarks.upper_eyelid_os, landmarks.lower_eyelid_os)
+        if any(len(points) < 2 or not np.isfinite(np.asarray(points, dtype=float)).all() for points in contours):
+            return unavailable("INSUFFICIENT_ANATOMICAL_EVIDENCE")
+        if not landmarks.is_hvid_biologically_consistent or not all(
+            math.isfinite(float(d)) and d > 0 for d in (landmarks.hvid_od_px, landmarks.hvid_os_px)
+        ):
+            return unavailable("UNRELIABLE_SCALE_GEOMETRY")
+    if iris_od is not None and iris_os is not None and not all(
+        iris.has_detected_landmarks for iris in (iris_od, iris_os)
+    ):
+        return unavailable("INSUFFICIENT_ANATOMICAL_EVIDENCE")
+    if iris_od is not None and iris_os is not None:
+        diameters = (iris_od.hvid_px, iris_os.hvid_px)
+        if not all(math.isfinite(float(d)) and d > 0 for d in diameters):
+            return unavailable("UNRELIABLE_SCALE_GEOMETRY")
+        if not iris_od.is_circular or not iris_os.is_circular or abs(diameters[0] - diameters[1]) / max(diameters) > settings.IRIS_MAX_BILATERAL_DIFF_RATIO:
+            return unavailable("UNRELIABLE_SCALE_GEOMETRY")
+    for reflex in (reflex_od, reflex_os):
+        if not isinstance(reflex, (ReflexResult, ReflexModelResult)) or reflex.reference_point_used != "CORNEAL_LIGHT_REFLEX" or getattr(reflex, "has_fallback", False):
+            return unavailable("REFLEX_UNDETERMINED")
+        if isinstance(reflex, ReflexResult) and reflex.status != ReflexDetectionStatus.SUCCESS:
+            return unavailable("REFLEX_UNDETERMINED")
+        if getattr(reflex, "reflex_visibility", ReflexVisibilityEnum.VISIBLE) != ReflexVisibilityEnum.VISIBLE:
+            return unavailable("REFLEX_UNDETERMINED")
+        point = getattr(reflex, "reflex_point", None) or getattr(reflex, "reference_point", None)
+        if point is None or not all(math.isfinite(float(v)) for v in (*point, reflex.confidence_score)):
+            return unavailable("NONFINITE_MEASUREMENT_INPUT")
+    if any(not isinstance(margin, (MarginResult, EyelidSegmentationResult)) or not getattr(margin, "is_valid", True) for margin in (margin_od, margin_os)):
+        return unavailable("EYELID_MARGIN_UNAVAILABLE")
+    scales = (iris_od.scale_factor_mm_per_px, iris_os.scale_factor_mm_per_px) if iris_od is not None and iris_os is not None else (landmarks.scale_factor_od, landmarks.scale_factor_os)
+    if not all(math.isfinite(float(s)) and s > 0 for s in scales):
+        return unavailable("INVALID_SCALE_CALIBRATION")
+    if not all(all(math.isfinite(float(v)) for v in margin.margin_point) for margin in (margin_od, margin_os)):
+        return unavailable("NONFINITE_MEASUREMENT_INPUT")
+
     # -------------------------------------------------------------------------
     # 0. Xác định hệ số thang đo (Scale Factor) và độ bất đối xứng mống mắt
     # -------------------------------------------------------------------------
@@ -213,16 +269,32 @@ def compute_measurements(
     pfh_mm_od = pfh_px_od * scale_od
 
     if raw_mrd1_px_od < 0:
-        # Chốt chặn dấu MRD1 âm (Phase A - A2)
-        mrd1_px_od = None
-        mrd1_mm_od = None
-        range_od = None
-        status_od = MeasurementStatusEnum.MEASUREMENT_UNAVAILABLE
-        conf_od = 0.0
-        ref_coords_od = None
-        reflex_vis_od = ReflexVisibilityEnum.OCCLUDED_BY_LID
-        if "ANATOMICAL_NEGATIVE_SUSPECTED" not in flags_od:
-            flags_od.append("ANATOMICAL_NEGATIVE_SUSPECTED")
+        # Chốt chặn dấu MRD1 âm có kiểm soát giải phẫu (Proposal E - Anatomical Droop Override)
+        # Nếu bờ mi trên sụp qua tâm phản quang nhưng vẫn nằm trên/ngang bờ mi dưới và trong biên độ sụp giải phẫu
+        is_anatomical_droop_od = (
+            raw_mrd1_px_od * scale_od >= -2.5
+            and (y_lower_od is None or y_margin_od <= y_lower_od + 2.0)
+        )
+        if is_anatomical_droop_od:
+            if "ANATOMICAL_NEGATIVE_SUSPECTED" not in flags_od:
+                flags_od.append("ANATOMICAL_NEGATIVE_SUSPECTED")
+            mrd1_px_od = 0.0
+            mrd1_mm_od = 0.0
+            range_od = "0.0 - 0.5 mm"
+            conf_od = 0.85
+            status_od = MeasurementStatusEnum.VALID
+            ref_coords_od = PointCoordinates(x=x_ref_od, y=y_ref_od)
+            reflex_vis_od = getattr(reflex_od, "reflex_visibility", ReflexVisibilityEnum.VISIBLE)
+        else:
+            mrd1_px_od = None
+            mrd1_mm_od = None
+            range_od = None
+            status_od = MeasurementStatusEnum.MEASUREMENT_UNAVAILABLE
+            conf_od = 0.0
+            ref_coords_od = None
+            reflex_vis_od = ReflexVisibilityEnum.INDETERMINATE
+            if "ANATOMICAL_NEGATIVE_SUSPECTED" not in flags_od:
+                flags_od.append("MEASUREMENT_GEOMETRY_INCONSISTENT")
     else:
         mrd1_px_od = round(raw_mrd1_px_od, 2)
         mrd1_mm_od = round(raw_mrd1_px_od * scale_od, 2)
@@ -337,16 +409,32 @@ def compute_measurements(
     pfh_mm_os = pfh_px_os * scale_os
 
     if raw_mrd1_px_os < 0:
-        # Chốt chặn dấu MRD1 âm (Phase A - A2)
-        mrd1_px_os = None
-        mrd1_mm_os = None
-        range_os = None
-        status_os = MeasurementStatusEnum.MEASUREMENT_UNAVAILABLE
-        conf_os = 0.0
-        ref_coords_os = None
-        reflex_vis_os = ReflexVisibilityEnum.OCCLUDED_BY_LID
-        if "ANATOMICAL_NEGATIVE_SUSPECTED" not in flags_os:
-            flags_os.append("ANATOMICAL_NEGATIVE_SUSPECTED")
+        # Chốt chặn dấu MRD1 âm có kiểm soát giải phẫu (Proposal E - Anatomical Droop Override)
+        # Nếu bờ mi trên sụp qua tâm phản quang nhưng vẫn nằm trên/ngang bờ mi dưới và trong biên độ sụp giải phẫu
+        is_anatomical_droop_os = (
+            raw_mrd1_px_os * scale_os >= -2.5
+            and (y_lower_os is None or y_margin_os <= y_lower_os + 2.0)
+        )
+        if is_anatomical_droop_os:
+            if "ANATOMICAL_NEGATIVE_SUSPECTED" not in flags_os:
+                flags_os.append("ANATOMICAL_NEGATIVE_SUSPECTED")
+            mrd1_px_os = 0.0
+            mrd1_mm_os = 0.0
+            range_os = "0.0 - 0.5 mm"
+            conf_os = 0.85
+            status_os = MeasurementStatusEnum.VALID
+            ref_coords_os = PointCoordinates(x=x_ref_os, y=y_ref_os)
+            reflex_vis_os = getattr(reflex_os, "reflex_visibility", ReflexVisibilityEnum.VISIBLE)
+        else:
+            mrd1_px_os = None
+            mrd1_mm_os = None
+            range_os = None
+            status_os = MeasurementStatusEnum.MEASUREMENT_UNAVAILABLE
+            conf_os = 0.0
+            ref_coords_os = None
+            reflex_vis_os = ReflexVisibilityEnum.INDETERMINATE
+            if "ANATOMICAL_NEGATIVE_SUSPECTED" not in flags_os:
+                flags_os.append("MEASUREMENT_GEOMETRY_INCONSISTENT")
     else:
         mrd1_px_os = round(raw_mrd1_px_os, 2)
         mrd1_mm_os = round(raw_mrd1_px_os * scale_os, 2)
@@ -402,22 +490,32 @@ def compute_measurements(
         left_eye_os=single_os,
     )
 
+    for eye, raw_px, scale in ((single_od, raw_mrd1_px_od, scale_od), (single_os, raw_mrd1_px_os, scale_os)):
+        if eye.status == MeasurementStatusEnum.VALID and eye.mrd1_mm is not None:
+            eye._mrd1_mm_unrounded = raw_px * scale
+        else:
+            eye.mrd1_px = None
+            eye.mrd1_mm = None
+            eye.mrd1_estimated_range = None
+            eye.reference_coordinates = None
+
     # -------------------------------------------------------------------------
     # 3. SO SÁNH BẤT ĐỐI XỨNG HAI BÊN (BILATERAL COMPARISON)
     # -------------------------------------------------------------------------
-    if mrd1_mm_od is not None and mrd1_mm_os is not None:
-        delta_mrd1_mm = round(abs(mrd1_mm_os - mrd1_mm_od), 2)
-        signed_delta_mrd1_mm = round(mrd1_mm_os - mrd1_mm_od, 2)
-        if delta_mrd1_mm <= settings.PHYSIOLOGICAL_ASYMMETRY_MAX_MM:
+    if single_od._mrd1_mm_unrounded is not None and single_os._mrd1_mm_unrounded is not None:
+        raw_delta = abs(single_os._mrd1_mm_unrounded - single_od._mrd1_mm_unrounded)
+        delta_mrd1_mm = round(raw_delta, 2)
+        signed_delta_mrd1_mm = round(single_os._mrd1_mm_unrounded - single_od._mrd1_mm_unrounded, 2)
+        if raw_delta < settings.PHYSIOLOGICAL_ASYMMETRY_MAX_MM:
             asymmetry_classification = "PHYSIOLOGICAL_SYMMETRY"
-        elif delta_mrd1_mm <= settings.BORDERLINE_ASYMMETRY_MAX_MM:
+        elif raw_delta < settings.BORDERLINE_ASYMMETRY_MAX_MM:
             asymmetry_classification = "BORDERLINE_ASYMMETRY"
         else:
             asymmetry_classification = "SIGNIFICANT_ASYMMETRY"
     else:
         delta_mrd1_mm = None
         signed_delta_mrd1_mm = None
-        asymmetry_classification = "SIGNIFICANT_ASYMMETRY"
+        asymmetry_classification = "UNKNOWN"
 
     delta_pfh_mm = abs(pfh_mm_os - pfh_mm_od)
 
@@ -429,15 +527,15 @@ def compute_measurements(
         brow_height_os = y_ref_os - brow_center_os_y
         delta_brow_px = abs(brow_height_os - brow_height_od)
     else:
-        delta_brow_px = 0.0
+        delta_brow_px = None
 
     bilateral_comparison = BilateralComparison(
         delta_mrd1_mm=delta_mrd1_mm,
         signed_delta_mrd1_mm=signed_delta_mrd1_mm,
         asymmetry_classification=asymmetry_classification,
         delta_pfh_mm=round(delta_pfh_mm, 2),
-        delta_brow_px=round(delta_brow_px, 2),
-        eyebrow_height_discrepancy_px=round(delta_brow_px, 2),
+        delta_brow_px=round(delta_brow_px, 2) if delta_brow_px is not None else None,
+        eyebrow_height_discrepancy_px=round(delta_brow_px, 2) if delta_brow_px is not None else None,
     )
 
     return measurements_container, bilateral_comparison

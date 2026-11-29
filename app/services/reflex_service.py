@@ -292,7 +292,7 @@ def detect_corneal_reflex(
     subpixel_y = float(np.sum(ys * weights) / total_weight)
 
     return ReflexResult(
-        reflex_point=(round(subpixel_x, 2), round(subpixel_y, 2)),
+        reflex_point=(subpixel_x, subpixel_y),
         reference_point_used="CORNEAL_LIGHT_REFLEX",
         confidence_score=settings.PURKINJE_NORMAL_CONFIDENCE,
         has_fallback=False,

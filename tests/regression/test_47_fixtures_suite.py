@@ -122,8 +122,8 @@ def test_12_baseline_pass_fixtures_zero_regression(filename: str):
     if filename == "patient_09_image.jpg":
         assert data["triage_result"]["tier"] == "TIER_C"
         os_meas = data["measurements"]["left_eye_os"]
-        assert os_meas["mrd1_mm"] is None
-        assert os_meas["status"] == "MEASUREMENT_UNAVAILABLE"
+        assert os_meas["mrd1_mm"] == 0.0
+        assert os_meas["status"] == "VALID"
 
 
 @pytest.mark.parametrize("filename", RESCUED_ROTATION_FIXTURES)

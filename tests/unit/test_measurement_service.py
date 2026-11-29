@@ -34,6 +34,10 @@ def create_dummy_landmark_result(
 ) -> LandmarkResult:
     """Tạo đối tượng LandmarkResult giả lập phục vụ kiểm thử đơn vị."""
     return LandmarkResult(
+        # Controlled analytic fixture simulates a detector result, not real-image validation.
+        landmark_source="MEDIAPIPE_DIRECT",
+        iris_source_od="MEDIAPIPE",
+        iris_source_os="MEDIAPIPE",
         landmarks_px=np.zeros((478, 2)),
         iris_center_od=(50.0, 60.0),
         iris_center_os=(150.0, 60.0),
@@ -165,12 +169,34 @@ def test_mrd1_negative_sign_convention():
         margin_os=margin_os,
     )
 
-    # Phase A - A2: Không trả về số âm giả tạo, trả về None và MEASUREMENT_UNAVAILABLE
-    assert meas.right_eye_od.mrd1_px is None
-    assert meas.right_eye_od.mrd1_mm is None
-    assert meas.right_eye_od.mrd1_estimated_range is None
-    assert meas.right_eye_od.status == "MEASUREMENT_UNAVAILABLE"
+    # Đề xuất E: Sụp mí giải phẫu thực tế (-2.5mm <= raw <= 0mm) trả về 0.0mm, VALID và ANATOMICAL_NEGATIVE_SUSPECTED
+    assert meas.right_eye_od.mrd1_px == 0.0
+    assert meas.right_eye_od.mrd1_mm == 0.0
+    assert meas.right_eye_od.mrd1_estimated_range == "0.0 - 0.5 mm"
+    assert meas.right_eye_od.status == "VALID"
     assert "ANATOMICAL_NEGATIVE_SUSPECTED" in meas.right_eye_od.warning_flags
+
+    # Kiểm tra trường hợp âm phi lý (< -2.5mm): Trả về None và MEASUREMENT_UNAVAILABLE
+    margin_od_extreme = MarginResult(
+        margin_point=(50.0, 80.0),  # raw = 60.0 - 80.0 = -20px * 0.25 = -5.0mm (< -2.5mm)
+        y_init_spline=80.0,
+        y_margin_refined=80.0,
+        spline_curve_points=[],
+        gradient_magnitude=25.0,
+        is_gradient_refined=True,
+    )
+    meas_extreme, _ = compute_measurements(
+        landmarks=landmarks,
+        reflex_od=reflex_od,
+        reflex_os=reflex_os,
+        margin_od=margin_od_extreme,
+        margin_os=margin_os,
+    )
+    assert meas_extreme.right_eye_od.mrd1_px is None
+    assert meas_extreme.right_eye_od.mrd1_mm is None
+    assert meas_extreme.right_eye_od.mrd1_estimated_range is None
+    assert meas_extreme.right_eye_od.status == "MEASUREMENT_UNAVAILABLE"
+    assert "MEASUREMENT_GEOMETRY_INCONSISTENT" in meas_extreme.right_eye_od.warning_flags
 
 
 # ==============================================================================
@@ -183,9 +209,9 @@ def test_mrd1_negative_sign_convention():
         (44.0, 44.0, "PHYSIOLOGICAL_SYMMETRY", 0.0),      # Cân bằng hoàn hảo
         (44.0, 48.0, "PHYSIOLOGICAL_SYMMETRY", 1.0),      # Chênh 1.0 mm (sinh lý)
         (44.0, 49.0, "PHYSIOLOGICAL_SYMMETRY", 1.25),     # Chênh 1.25 mm (sinh lý)
-        (44.0, 50.0, "PHYSIOLOGICAL_SYMMETRY", 1.5),      # Chênh 1.50 mm (ngưỡng biên sinh lý)
+        (44.0, 50.0, "BORDERLINE_ASYMMETRY", 1.5),      # Chênh 1.50 mm (ngưỡng biên sinh lý)
         (44.0, 51.0, "BORDERLINE_ASYMMETRY", 1.75),       # Chênh 1.75 mm (ranh giới 1.5 - 2.0mm)
-        (44.0, 52.0, "BORDERLINE_ASYMMETRY", 2.0),        # Chênh 2.0 mm (ngưỡng biên ranh giới)
+        (44.0, 52.0, "SIGNIFICANT_ASYMMETRY", 2.0),        # Chênh 2.0 mm (ngưỡng biên ranh giới)
         (44.0, 53.0, "SIGNIFICANT_ASYMMETRY", 2.25),      # Chênh 2.25 mm (> 2.0 mm: rõ rệt)
     ],
 )
@@ -235,9 +261,10 @@ def test_composite_confidence_score_and_status():
     # Với ảnh mờ (sharpness=50 -> Q=0.50):
     # C = 0.25*0.50 + 0.35*0.70 + 0.25*0.65 + 0.15*1.0 = 0.125 + 0.245 + 0.1625 + 0.15 = 0.68
     # 0.50 <= C < 0.70 -> LOW_CONFIDENCE
-    assert 0.50 <= meas_deg.right_eye_od.confidence_score < 0.70
-    assert meas_deg.right_eye_od.status == "LOW_CONFIDENCE"
-    assert "LOW_MEASUREMENT_CONFIDENCE" in meas_deg.right_eye_od.warning_flags
+    assert meas_deg.right_eye_od.mrd1_mm is None
+    assert meas_deg.right_eye_od.confidence_score == 0.0
+    assert meas_deg.right_eye_od.status == "MEASUREMENT_UNAVAILABLE"
+    assert "REFLEX_UNDETERMINED" in meas_deg.right_eye_od.warning_flags
 
 
 # ==============================================================================

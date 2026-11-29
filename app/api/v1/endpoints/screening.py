@@ -39,12 +39,7 @@ from app.services.eyelid_margin_service import extract_upper_margin
 from app.services.input_router_service import InputType, classify_input_image
 from app.services.periocular_adapter_service import process_periocular_crop
 from app.services.quality_gate_service import evaluate_periocular_quality, evaluate_quality
-from app.services.landmark_service import (
-    LANDMARK_IRIS_CENTER_OD,
-    LANDMARK_IRIS_CENTER_OS,
-    LandmarkResult,
-    detect_landmarks,
-)
+from app.services.landmark_service import detect_landmarks
 from app.services.measurement_service import compute_measurements
 from app.services.pupil_service import detect_pupil_in_iris_roi
 from app.services.reflex_service import ReflexDetectionStatus, detect_corneal_reflex
@@ -154,76 +149,9 @@ async def analyze_eye_image(
         input_type, router_meta = classify_input_image(image_bgr)
         landmarks = None
         quality_gate = None
-        fallback_eyelid_od = None
-        fallback_eyelid_os = None
 
-        if input_type == InputType.UNSUPPORTED and (is_eye_crop or router_meta.get("aspect_ratio", 0) >= 1.6):
-            # Cứu nguy cho ảnh crop cận cảnh cắt sát (tight eye crop) bằng Deep Learning Pipeline
-            qg_candidate = evaluate_quality(image_bgr, image_type="eye_crop")
-            if qg_candidate.passed:
-                from app.services.eye_roi_service import extract_bilateral_eye_rois
-                from app.services.iris_model_service import detect_iris_geometry
-                from app.services.eyelid_model_service import segment_eyelid_margins
-
-                roi_res = extract_bilateral_eye_rois(image_bgr, image_type="eye_crop")
-                if roi_res.is_valid:
-                    iris_od = detect_iris_geometry(image_bgr, roi_res.od.bbox, eye_side="OD", eye_roi=roi_res.od)
-                    iris_os = detect_iris_geometry(image_bgr, roi_res.os.bbox, eye_side="OS", eye_roi=roi_res.os)
-                    if iris_od and iris_os:
-                        eyelid_od = segment_eyelid_margins(
-                            image_bgr, roi_res.od.bbox, iris_od.iris_center[0], iris_od.iris_center[1], eye_side="OD", eye_roi=roi_res.od
-                        )
-                        eyelid_os = segment_eyelid_margins(
-                            image_bgr, roi_res.os.bbox, iris_os.iris_center[0], iris_os.iris_center[1], eye_side="OS", eye_roi=roi_res.os
-                        )
-                        fallback_eyelid_od = eyelid_od
-                        fallback_eyelid_os = eyelid_os
-                        max_hvid = max(iris_od.hvid_px, iris_os.hvid_px)
-                        hvid_asym = abs(iris_od.hvid_px - iris_os.hvid_px) / max(max_hvid, 1e-6)
-                        landmarks_px = np.zeros((478, 2), dtype=np.float64)
-                        landmarks_px[LANDMARK_IRIS_CENTER_OD] = iris_od.iris_center
-                        landmarks_px[LANDMARK_IRIS_CENTER_OS] = iris_os.iris_center
-
-                        landmarks = LandmarkResult(
-                            landmarks_px=landmarks_px,
-                            iris_center_od=(float(iris_od.iris_center[0]), float(iris_od.iris_center[1])),
-                            iris_center_os=(float(iris_os.iris_center[0]), float(iris_os.iris_center[1])),
-                            limbus_horizontal_od=(
-                                (float(iris_od.iris_left[0]), float(iris_od.iris_left[1])),
-                                (float(iris_od.iris_right[0]), float(iris_od.iris_right[1])),
-                            ),
-                            limbus_horizontal_os=(
-                                (float(iris_os.iris_left[0]), float(iris_os.iris_left[1])),
-                                (float(iris_os.iris_right[0]), float(iris_os.iris_right[1])),
-                            ),
-                            hvid_od_px=round(float(iris_od.hvid_px), 2),
-                            hvid_os_px=round(float(iris_os.hvid_px), 2),
-                            scale_factor_od=round(float(iris_od.scale_factor_mm_per_px), 4),
-                            scale_factor_os=round(float(iris_os.scale_factor_mm_per_px), 4),
-                            hvid_asymmetry_ratio=round(float(hvid_asym), 4),
-                            is_hvid_biologically_consistent=(hvid_asym <= settings.IRIS_MAX_BILATERAL_DIFF_RATIO),
-                            upper_eyelid_od=eyelid_od.upper_eyelid_contour,
-                            lower_eyelid_od=eyelid_od.lower_eyelid_contour if eyelid_od.lower_eyelid_contour else [],
-                            upper_eyelid_os=eyelid_os.upper_eyelid_contour,
-                            lower_eyelid_os=eyelid_os.lower_eyelid_contour if eyelid_os.lower_eyelid_contour else [],
-                            eyebrow_od=[],
-                            eyebrow_os=[],
-                            warning_flags=["EYEBROW_NOT_AVAILABLE_IN_CROP"],
-                        )
-                        quality_gate = qg_candidate
-                        input_type = InputType.DUAL_EYE_CROP
-            if not quality_gate or not quality_gate.passed:
-                rejection = QualityRejection(
-                    error_code="QUALITY_GATE_REJECTED",
-                    rejection_reason=qg_candidate.rejection_reason or "UNSUPPORTED_INPUT_FORMAT",
-                    rejection_message_vi=qg_candidate.rejection_message_vi or "Không nhận diện được rõ cả hai mắt trong ảnh cắt. Vui lòng căn chỉnh bức ảnh thấy rõ cả mắt phải và mắt trái, nhìn thẳng trực diện.",
-                    audit_details=qg_candidate.audit_details,
-                )
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=rejection.model_dump(),
-                )
-
+        # Chế độ do người dùng chọn và tỷ lệ ảnh không phải bằng chứng có hai mắt.
+        # Không mở lại ảnh bị router từ chối bằng ROI hoặc landmarks ước lượng.
         if input_type == InputType.UNSUPPORTED:
             rejection = QualityRejection(
                 error_code="QUALITY_GATE_REJECTED",
@@ -237,14 +165,14 @@ async def analyze_eye_image(
             )
 
         if input_type == InputType.DUAL_EYE_CROP and settings.PERIOCULAR_PIPELINE_ENABLED:
-            if landmarks is None:
-                # Nhánh 2: Xử lý qua Periocular Adapter & Periocular Quality Gate
-                landmarks = process_periocular_crop(image_bgr, router_meta)
-                quality_gate = evaluate_periocular_quality(image_bgr, landmarks)
+            # Router chỉ đề xuất nhánh; quality gate vẫn phải chạy trên ảnh này.
+            landmarks = process_periocular_crop(image_bgr, router_meta)
+            quality_gate = evaluate_periocular_quality(image_bgr, landmarks)
             if quality_gate.audit_details is None:
                 quality_gate.audit_details = {}
             quality_gate.audit_details["applied_rotation_deg"] = orientation_meta.get("applied_rotation_deg", 0)
             quality_gate.audit_details["orientation_method"] = orientation_meta.get("method", "NONE")
+            quality_gate.audit_details["probe_rotation_deg"] = orientation_meta.get("probe_rotation_deg", 0)
             quality_gate.audit_details["input_type"] = "DUAL_EYE_CROP"
             quality_gate.audit_details["router_meta"] = router_meta
 
@@ -266,6 +194,7 @@ async def analyze_eye_image(
                 quality_gate.audit_details = {}
             quality_gate.audit_details["applied_rotation_deg"] = orientation_meta.get("applied_rotation_deg", 0)
             quality_gate.audit_details["orientation_method"] = orientation_meta.get("method", "NONE")
+            quality_gate.audit_details["probe_rotation_deg"] = orientation_meta.get("probe_rotation_deg", 0)
             quality_gate.audit_details["input_type"] = "FULL_FACE"
 
             if not quality_gate.passed:
@@ -283,7 +212,16 @@ async def analyze_eye_image(
             # 4. Định vị Mốc Mống mắt & Xác lập Thước đo HVID (Module M3)
             landmarks = detect_landmarks(image_bgr)
 
-        # 5. Phát hiện Phản quang Giác mạc Purkinje & Cơ chế Dự phòng (Module M4)
+        if landmarks.landmark_source not in {"MEDIAPIPE_DIRECT", "MEDIAPIPE_CANVAS"}:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=QualityRejection(
+                    rejection_reason="INSUFFICIENT_ANATOMICAL_EVIDENCE",
+                    rejection_message_vi="Chưa có nguồn mốc giải phẫu đủ rõ ràng để thực hiện phép đo. Vui lòng chụp lại.",
+                ).model_dump(),
+            )
+
+        # 5. Phát hiện Phản quang Giác mạc Purkinje (Module M4)
         image_gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
         r_iris_od = landmarks.hvid_od_px / 2.0
         r_iris_os = landmarks.hvid_os_px / 2.0
@@ -304,66 +242,35 @@ async def analyze_eye_image(
                 ).model_dump(),
             )
 
-        # Thiết lập Chuỗi Dự phòng 3 Cấp (Three-Tier Fallback Chain)
-        # Mắt phải (OD)
-        fallback_type_od = "NONE"
+        # Missing reflex never establishes occlusion and cannot be replaced by pupil/iris center.
+        for side, reflex in (("OD", reflex_od), ("OS", reflex_os)):
+            if reflex.has_fallback or reflex.status != ReflexDetectionStatus.SUCCESS:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=QualityRejection(
+                        rejection_reason="REFLEX_UNDETERMINED",
+                        rejection_message_vi="Không xác định được phản quang giác mạc đáng tin cậy ở cả hai mắt. Vui lòng chọn ảnh khác rõ phản quang.",
+                        audit_details={"eye": side, "reflex_status": reflex.status.value},
+                    ).model_dump(),
+                )
+        fallback_type_od = fallback_type_os = "NONE"
+        pupil_diam_od = pupil_diam_os = None
         glint_aspect_od = reflex_od.glint_aspect_ratio
-        pupil_diam_od = None
-
-        if reflex_od.has_fallback:
-            pupil_res_od = detect_pupil_in_iris_roi(image_bgr, landmarks.iris_center_od, r_iris_od)
-            if pupil_res_od.status == "DETECTED" and pupil_res_od.pupil_point is not None:
-                reflex_od.reflex_point = pupil_res_od.pupil_point
-                reflex_od.confidence_score = settings.PUPIL_FALLBACK_CONFIDENCE
-                reflex_od.reference_point_used = "PUPIL_CENTER_FALLBACK"
-                if "REFLEX_FALLBACK_TO_PUPIL" not in reflex_od.warning_flags: reflex_od.warning_flags.append("REFLEX_FALLBACK_TO_PUPIL")
-                fallback_type_od = "PUPIL_DETECTOR"
-                pupil_diam_od = pupil_res_od.pupil_diameter_px
-            else:
-                reflex_od.reflex_point = landmarks.iris_center_od
-                reflex_od.confidence_score = settings.IRIS_CENTER_FALLBACK_CONFIDENCE
-                reflex_od.reference_point_used = "PUPIL_CENTER_FALLBACK"
-                if "REFLEX_FALLBACK_TO_IRIS_CENTER" not in reflex_od.warning_flags: reflex_od.warning_flags.append("REFLEX_FALLBACK_TO_IRIS_CENTER")
-                fallback_type_od = "IRIS_CENTER"
-
-        # Mắt trái (OS)
-        fallback_type_os = "NONE"
         glint_aspect_os = reflex_os.glint_aspect_ratio
-        pupil_diam_os = None
-
-        if reflex_os.has_fallback:
-            pupil_res_os = detect_pupil_in_iris_roi(image_bgr, landmarks.iris_center_os, r_iris_os)
-            if pupil_res_os.status == "DETECTED" and pupil_res_os.pupil_point is not None:
-                reflex_os.reflex_point = pupil_res_os.pupil_point
-                reflex_os.confidence_score = settings.PUPIL_FALLBACK_CONFIDENCE
-                reflex_os.reference_point_used = "PUPIL_CENTER_FALLBACK"
-                if "REFLEX_FALLBACK_TO_PUPIL" not in reflex_os.warning_flags: reflex_os.warning_flags.append("REFLEX_FALLBACK_TO_PUPIL")
-                fallback_type_os = "PUPIL_DETECTOR"
-                pupil_diam_os = pupil_res_os.pupil_diameter_px
-            else:
-                reflex_os.reflex_point = landmarks.iris_center_os
-                reflex_os.confidence_score = settings.IRIS_CENTER_FALLBACK_CONFIDENCE
-                reflex_os.reference_point_used = "PUPIL_CENTER_FALLBACK"
-                if "REFLEX_FALLBACK_TO_IRIS_CENTER" not in reflex_os.warning_flags: reflex_os.warning_flags.append("REFLEX_FALLBACK_TO_IRIS_CENTER")
-                fallback_type_os = "IRIS_CENTER"
 
         # 6. Phân đoạn Bờ Sụn mi Trên (Module M5)
-        if fallback_eyelid_od is not None and fallback_eyelid_os is not None:
-            margin_od = fallback_eyelid_od
-            margin_os = fallback_eyelid_os
-        else:
-            margin_od = extract_upper_margin(
-                landmarks_upper=landmarks.upper_eyelid_od,
-                reflex_point=reflex_od.reflex_point,
-                image_gray=image_gray,
-                r_iris=r_iris_od,
-            )
-            margin_os = extract_upper_margin(
-                landmarks_upper=landmarks.upper_eyelid_os,
-                reflex_point=reflex_os.reflex_point,
-                image_gray=image_gray,
-                r_iris=r_iris_os,
-            )
+        margin_od = extract_upper_margin(
+            landmarks_upper=landmarks.upper_eyelid_od,
+            reflex_point=reflex_od.reflex_point,
+            image_gray=image_gray,
+            r_iris=r_iris_od,
+        )
+        margin_os = extract_upper_margin(
+            landmarks_upper=landmarks.upper_eyelid_os,
+            reflex_point=reflex_os.reflex_point,
+            image_gray=image_gray,
+            r_iris=r_iris_os,
+        )
 
         # 7. Khối Đo lường MRD1, Độ Bất đối xứng & Độ Tin cậy (Module M6)
         measurements_container, bilateral_comparison = compute_measurements(
@@ -406,84 +313,53 @@ async def analyze_eye_image(
             if "PROCESSED_VIA_PERIOCULAR_PIPELINE" not in measurements_container.left_eye_os.warning_flags:
                 measurements_container.left_eye_os.warning_flags.append("PROCESSED_VIA_PERIOCULAR_PIPELINE")
 
-        # 8. Phân tầng Nguy cơ Ưu tiên Bất đối xứng (Module M7)
-        # Bằng chứng giải phẫu che lấp phản quang/trục thị giác (Phase A - A3 & Phase C):
-        # 1. Bờ mi trên che xuống dưới điểm mốc tham chiếu (ANATOMICAL_NEGATIVE_SUSPECTED)
-        # 2. Hoặc bờ mi trên che xuống qua tâm giải phẫu mống mắt (y_margin >= y_iris_center)
-        is_occluded_od = (
-            "ANATOMICAL_NEGATIVE_SUSPECTED" in measurements_container.right_eye_od.warning_flags
-            or margin_od.margin_point[1] >= landmarks.iris_center_od[1]
-        )
-        is_occluded_os = (
-            "ANATOMICAL_NEGATIVE_SUSPECTED" in measurements_container.left_eye_os.warning_flags
-            or margin_os.margin_point[1] >= landmarks.iris_center_os[1]
-        )
-
-        # Unilateral Occlusion Guard: Khi có flash ở một mắt nhưng mắt kia mất phản quang và có dấu hiệu sụp hẹp khe mi rõ rệt
-        pfh_od_px = abs(landmarks.lower_eyelid_od[4][1] - margin_od.margin_point[1]) if len(landmarks.lower_eyelid_od) > 4 else abs(landmarks.iris_center_od[1] - margin_od.margin_point[1])
-        pfh_os_px = abs(landmarks.lower_eyelid_os[4][1] - margin_os.margin_point[1]) if len(landmarks.lower_eyelid_os) > 4 else abs(landmarks.iris_center_os[1] - margin_os.margin_point[1])
-        pfh_od_mm = pfh_od_px * landmarks.scale_factor_od
-        pfh_os_mm = pfh_os_px * landmarks.scale_factor_os
-
-        if (
-            not is_occluded_od
-            and reflex_od.status == ReflexDetectionStatus.NO_REFLEX_FOUND
-            and reflex_os.status == ReflexDetectionStatus.SUCCESS
-        ):
-            if (
-                pfh_od_mm < 5.0
-                or (pfh_os_mm > 0 and pfh_od_mm / pfh_os_mm <= 0.65)
-                or margin_od.margin_point[1] >= (landmarks.iris_center_od[1] - 0.25 * r_iris_od)
-            ):
-                is_occluded_od = True
-
-        if (
-            not is_occluded_os
-            and reflex_os.status == ReflexDetectionStatus.NO_REFLEX_FOUND
-            and reflex_od.status == ReflexDetectionStatus.SUCCESS
-        ):
-            if (
-                pfh_os_mm < 5.0
-                or (pfh_mm_od := pfh_od_mm) > 0 and pfh_os_mm / pfh_mm_od <= 0.65
-                or margin_os.margin_point[1] >= (landmarks.iris_center_os[1] - 0.25 * r_iris_os)
-            ):
-                is_occluded_os = True
-
-        if is_occluded_od:
-            measurements_container.right_eye_od.reflex_visibility = ReflexVisibilityEnum.OCCLUDED_BY_LID
-            measurements_container.right_eye_od.mrd1_mm = None
-            measurements_container.right_eye_od.mrd1_px = None
-            measurements_container.right_eye_od.mrd1_estimated_range = None
-            measurements_container.right_eye_od.status = MeasurementStatusEnum.MEASUREMENT_UNAVAILABLE
-            if "REFLEX_OCCLUDED_BY_UPPER_LID" not in measurements_container.right_eye_od.warning_flags:
-                measurements_container.right_eye_od.warning_flags.append("REFLEX_OCCLUDED_BY_UPPER_LID")
-        elif reflex_od.status == ReflexDetectionStatus.NO_REFLEX_FOUND:
-            measurements_container.right_eye_od.reflex_visibility = ReflexVisibilityEnum.NOT_VISIBLE_QUALITY
-
-        if is_occluded_os:
-            measurements_container.left_eye_os.reflex_visibility = ReflexVisibilityEnum.OCCLUDED_BY_LID
-            measurements_container.left_eye_os.mrd1_mm = None
-            measurements_container.left_eye_os.mrd1_px = None
-            measurements_container.left_eye_os.mrd1_estimated_range = None
-            measurements_container.left_eye_os.status = MeasurementStatusEnum.MEASUREMENT_UNAVAILABLE
-            if "REFLEX_OCCLUDED_BY_UPPER_LID" not in measurements_container.left_eye_os.warning_flags:
-                measurements_container.left_eye_os.warning_flags.append("REFLEX_OCCLUDED_BY_UPPER_LID")
-        elif reflex_os.status == ReflexDetectionStatus.NO_REFLEX_FOUND:
-            measurements_container.left_eye_os.reflex_visibility = ReflexVisibilityEnum.NOT_VISIBLE_QUALITY
-
-        is_reflex_occluded = is_occluded_od or is_occluded_os
-        is_fallback_used = reflex_od.has_fallback or reflex_os.has_fallback
+        # Do not infer lid occlusion from missing reflex or a negative fallback distance.
+        # No independently validated occlusion classifier is available in this pipeline.
+        is_occluded_od = is_occluded_os = False
+        for side, eye in (("OD", measurements_container.right_eye_od), ("OS", measurements_container.left_eye_os)):
+            if eye.status != MeasurementStatusEnum.VALID or eye._mrd1_mm_unrounded is None:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=QualityRejection(
+                        rejection_reason="INSUFFICIENT_MEASUREMENT_EVIDENCE",
+                        rejection_message_vi="Ảnh chưa đủ dữ liệu tin cậy để đo MRD1 ở cả hai mắt. Vui lòng chụp lại.",
+                        audit_details={"eye": side, "measurement_status": eye.status.value, "warning_flags": eye.warning_flags},
+                    ).model_dump(),
+                )
 
         triage_result = evaluate_triage(
-            od_mrd1_mm=measurements_container.right_eye_od.mrd1_mm,
-            os_mrd1_mm=measurements_container.left_eye_os.mrd1_mm,
-            delta_mrd1_mm=bilateral_comparison.delta_mrd1_mm,
-            delta_brow_px=bilateral_comparison.delta_brow_px or 0.0,
+            od_mrd1_mm=measurements_container.right_eye_od._mrd1_mm_unrounded,
+            os_mrd1_mm=measurements_container.left_eye_os._mrd1_mm_unrounded,
+            delta_brow_px=bilateral_comparison.delta_brow_px,
             reflex_visibility_od=measurements_container.right_eye_od.reflex_visibility,
             reflex_visibility_os=measurements_container.left_eye_os.reflex_visibility,
-            is_reflex_occluded=is_reflex_occluded,
-            is_pupil_fallback_used=is_fallback_used,
+            is_reflex_occluded=False,
+            is_pupil_fallback_used=False,
         )
+
+        if triage_result is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=QualityRejection(
+                    rejection_reason="INSUFFICIENT_MEASUREMENT_EVIDENCE",
+                    rejection_message_vi="Không đủ dữ liệu hợp lệ để đưa ra khuyến cáo sàng lọc. Vui lòng chọn ảnh khác.",
+                ).model_dump(),
+            )
+
+        quality_gate.audit_details["detection_provenance"] = {
+            side: {
+                "roi_landmarks": landmarks.landmark_source,
+                "iris": iris_source,
+                "margin": "MEDIAPIPE_SPLINE_GRADIENT" if margin.is_gradient_refined else "MEDIAPIPE_SPLINE",
+                "reference": "CORNEAL_LIGHT_REFLEX_CV",
+                "measurement_eligible": True,
+                "confidence_kind": "HEURISTIC_SCORE_NOT_PROBABILITY",
+            }
+            for side, iris_source, margin in (
+                ("OD", landmarks.iris_source_od, margin_od),
+                ("OS", landmarks.iris_source_os, margin_os),
+            )
+        }
 
         # 12. Cấu trúc payload chuẩn tương thích 100% với Frontend Canvas
         session_id = str(uuid.uuid4())

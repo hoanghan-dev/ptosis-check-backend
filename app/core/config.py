@@ -61,7 +61,7 @@ class Settings(BaseSettings):
     # Ngưỡng phát hiện phản quang giác mạc Purkinje và dự phòng (Module M4)
     PURKINJE_MIN_INTENSITY: int = 230
     PURKINJE_PERCENTILE: float = 95.0
-    PURKINJE_CENTRAL_DISC_RATIO: float = 0.60
+    PURKINJE_CENTRAL_DISC_RATIO: float = 0.80
     PURKINJE_FALLBACK_CONFIDENCE: float = 0.65
     PURKINJE_NORMAL_CONFIDENCE: float = 1.0
 

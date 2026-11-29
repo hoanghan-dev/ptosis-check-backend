@@ -37,6 +37,14 @@ from app.services.landmark_service import (
     LANDMARK_IRIS_EDGE_OD_MEDIAL,
     LANDMARK_IRIS_EDGE_OS_MEDIAL,
     LANDMARK_IRIS_EDGE_OS_LATERAL,
+    LANDMARK_RIGHT_EYE_OUTER,
+    LANDMARK_RIGHT_EYE_INNER,
+    LANDMARK_RIGHT_EYE_TOP,
+    LANDMARK_RIGHT_EYE_BOTTOM,
+    LANDMARK_LEFT_EYE_OUTER,
+    LANDMARK_LEFT_EYE_INNER,
+    LANDMARK_LEFT_EYE_TOP,
+    LANDMARK_LEFT_EYE_BOTTOM,
     LANDMARKS_UPPER_EYELID_OD,
     LANDMARKS_UPPER_EYELID_OS,
     LANDMARKS_LOWER_EYELID_OD,
@@ -287,8 +295,62 @@ def process_periocular_crop(
     hvid_asymmetry_ratio = abs(hvid_od_px - hvid_os_px) / max(max_hvid, 1e-6)
     is_hvid_biologically_consistent = hvid_asymmetry_ratio <= settings.IRIS_MAX_BILATERAL_DIFF_RATIO
 
-    warning_flags = ["PROCESSED_VIA_PERIOCULAR_PIPELINE"]
+    contralateral_fallback_applied = False
     if not is_hvid_biologically_consistent:
+        # Kiểm tra điều kiện áp dụng Contralateral HVID Scale Fallback (Proposal A) cho sụp mí một bên
+        # 1. Đo góc nghiêng 2D (Head Roll) qua vector khóe mắt
+        p33 = landmarks_px[LANDMARK_RIGHT_EYE_OUTER]
+        p263 = landmarks_px[LANDMARK_LEFT_EYE_OUTER]
+        p133 = landmarks_px[LANDMARK_RIGHT_EYE_INNER]
+        p362 = landmarks_px[LANDMARK_LEFT_EYE_INNER]
+        roll_lat = float(np.degrees(np.arctan2(p263[1] - p33[1], p263[0] - p33[0])))
+        roll_med = float(np.degrees(np.arctan2(p362[1] - p133[1], p362[0] - p133[0])))
+        roll_2d = float((roll_lat + roll_med) / 2.0)
+        max_roll = getattr(settings, "PERIOCULAR_MAX_ROLL_DEG", 7.0)
+
+        # 2. Đo độ mở khe mi (Palpebral aperture ratio) của từng mắt
+        p_top_od = landmarks_px[LANDMARK_RIGHT_EYE_TOP]
+        p_bot_od = landmarks_px[LANDMARK_RIGHT_EYE_BOTTOM]
+        width_od = float(np.linalg.norm(p33 - p133))
+        height_od = float(np.linalg.norm(p_top_od - p_bot_od))
+        aperture_od = height_od / max(width_od, 1.0)
+
+        p_top_os = landmarks_px[LANDMARK_LEFT_EYE_TOP]
+        p_bot_os = landmarks_px[LANDMARK_LEFT_EYE_BOTTOM]
+        width_os = float(np.linalg.norm(p263 - p362))
+        height_os = float(np.linalg.norm(p_top_os - p_bot_os))
+        aperture_os = height_os / max(width_os, 1.0)
+
+        min_scale = getattr(settings, "PERIOCULAR_MIN_SCALE_FACTOR", 0.015)
+        max_scale = getattr(settings, "PERIOCULAR_MAX_SCALE_FACTOR", 0.60)
+
+        # 3. Áp dụng thang đo đối bên khi tư thế đầu thẳng (|roll| <= max_roll)
+        if abs(roll_2d) <= max_roll:
+            if (
+                hvid_od_px > hvid_os_px
+                and aperture_od >= settings.MIN_EYE_APERTURE_RATIO
+                and (score_od >= 7.0 or score_od >= score_os)
+                and min_scale <= scale_factor_od <= max_scale
+            ):
+                hvid_os_px = hvid_od_px
+                scale_factor_os = scale_factor_od
+                is_hvid_biologically_consistent = True
+                contralateral_fallback_applied = True
+            elif (
+                hvid_os_px > hvid_od_px
+                and aperture_os >= settings.MIN_EYE_APERTURE_RATIO
+                and (score_os >= 7.0 or score_os >= score_od)
+                and min_scale <= scale_factor_os <= max_scale
+            ):
+                hvid_od_px = hvid_os_px
+                scale_factor_od = scale_factor_os
+                is_hvid_biologically_consistent = True
+                contralateral_fallback_applied = True
+
+    warning_flags = ["PROCESSED_VIA_PERIOCULAR_PIPELINE"]
+    if contralateral_fallback_applied:
+        warning_flags.append("CONTRALATERAL_SCALE_APPLIED")
+    elif not is_hvid_biologically_consistent:
         warning_flags.append("HVID_ASYMMETRY_EXCEEDED")
 
     # Kiểm tra thang đo mm/px (cho phép dải đo rộng hơn trên ảnh crop cận cảnh: 0.015 - 0.60 mm/px)
@@ -308,6 +370,9 @@ def process_periocular_crop(
     eyebrow_os = [(float(landmarks_px[i, 0]), float(landmarks_px[i, 1])) for i in LANDMARKS_EYEBROW_OS]
 
     return LandmarkResult(
+        landmark_source="MEDIAPIPE_CANVAS",
+        iris_source_od="MEDIAPIPE_CV_LIMBUS_REFINEMENT" if score_od >= 7.0 else "MEDIAPIPE",
+        iris_source_os="MEDIAPIPE_CV_LIMBUS_REFINEMENT" if score_os >= 7.0 else "MEDIAPIPE",
         landmarks_px=landmarks_px,
         iris_center_od=iris_center_od,
         iris_center_os=iris_center_os,
@@ -315,8 +380,8 @@ def process_periocular_crop(
         limbus_horizontal_os=limbus_horizontal_os,
         hvid_od_px=round(hvid_od_px, 2),
         hvid_os_px=round(hvid_os_px, 2),
-        scale_factor_od=round(scale_factor_od, 4),
-        scale_factor_os=round(scale_factor_os, 4),
+        scale_factor_od=scale_factor_od,
+        scale_factor_os=scale_factor_os,
         hvid_asymmetry_ratio=round(hvid_asymmetry_ratio, 4),
         is_hvid_biologically_consistent=is_hvid_biologically_consistent,
         upper_eyelid_od=upper_eyelid_od,
