@@ -5,6 +5,7 @@ Tuân thủ G2: Zero retention trên RAM.
 Tuân thủ G4: Tuyệt đối không dùng từ ngữ thuộc danh mục cấm.
 """
 
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,6 +14,15 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.api.v1.api_router import api_router
 from app.core.config import settings
+from app.core.model_registry import model_registry
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if settings.WARMUP_MODELS_ON_STARTUP:
+        model_registry.warmup_all_models()
+    yield
+
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -20,6 +30,7 @@ app = FastAPI(
     description="Hệ thống sàng lọc hình thái mi mắt hỗ trợ phát hiện sớm sa trễ bờ mi.",
     docs_url="/docs",
     redoc_url="/redoc",
+    lifespan=lifespan,
 )
 
 # Cấu hình CORS cho phép Client gọi API
@@ -54,7 +65,7 @@ app.include_router(api_router, prefix=settings.API_V1_PREFIX)
 @app.exception_handler(HTTPException)
 async def custom_http_exception_handler(request: Request, exc: HTTPException):
     """
-    Chuẩn hóa cấu trúc phản hồi lỗi theo 06-system-architecture.md § 9.1:
+    Chuẩn hóa cấu trúc phản hồi lỗi:
     Nếu exc.detail là dict chứa error_code (ví dụ QUALITY_GATE_REJECTED),
     trả về trực tiếp ở root-level của JSON thay vì bọc lồng trong key 'detail'.
     """
@@ -69,7 +80,7 @@ def root_endpoint():
         "name": settings.PROJECT_NAME,
         "version": settings.VERSION,
         "status": "online",
-        "description": "Dịch vụ sàng lọc hình thái mi mắt (In-Memory Processing).",
+        "description": "Dịch vụ sàng lọc hình thái mi mắt bằng Học sâu (In-Memory Processing).",
     }
 
 

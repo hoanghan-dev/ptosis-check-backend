@@ -1,11 +1,6 @@
-
 services:
   backend:
-    build:
-      context: .
-      dockerfile: Dockerfile
-
-    image: ptosischeck-backend
+    image: ghcr.io/hoanghan-dev/ptosis-check-backend:latest
     container_name: ptosischeck-backend
 
     ports:
