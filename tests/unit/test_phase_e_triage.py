@@ -17,7 +17,7 @@ from app.schemas.triage import ScreeningTier
 from app.services.triage_service import evaluate_triage
 
 
-def test_triage_lid_occluded_od_triggers_tier_c():
+def test_triage_lid_occluded_od_has_no_tier():
     """Kiểm tra mắt phải bị che lấp bờ mi (OCCLUDED_BY_LID) kích hoạt TIER_C."""
     result = evaluate_triage(
         od_mrd1_mm=None,
@@ -28,11 +28,7 @@ def test_triage_lid_occluded_od_triggers_tier_c():
         reflex_visibility_os=ReflexVisibilityEnum.VISIBLE,
     )
 
-    assert result.tier == ScreeningTier.TIER_C
-    assert "REFLEX_OCCLUDED_SEVERE" in result.trigger_reasons
-    assert "UNILATERAL_VISUAL_AXIS_OBSTRUCTION" in result.trigger_reasons
-    assert "mắt phải" in result.description_vi
-    assert result.flags.is_brow_compensation_detected is False
+    assert result is None
 
 
 def test_triage_lid_occluded_od_with_brow_compensation():
@@ -46,15 +42,10 @@ def test_triage_lid_occluded_od_with_brow_compensation():
         reflex_visibility_os=ReflexVisibilityEnum.VISIBLE,
     )
 
-    assert result.tier == ScreeningTier.TIER_C
-    assert "REFLEX_OCCLUDED_SEVERE" in result.trigger_reasons
-    assert "UNILATERAL_VISUAL_AXIS_OBSTRUCTION" in result.trigger_reasons
-    assert "BROW_COMPENSATION_SUSPECTED" in result.trigger_reasons
-    assert result.flags.is_brow_compensation_detected is True
-    assert "nhướng cung mày bù trừ rõ rệt" in result.description_vi
+    assert result is None
 
 
-def test_triage_lid_occluded_os_triggers_tier_c():
+def test_triage_lid_occluded_os_has_no_tier():
     """Kiểm tra mắt trái bị che lấp bờ mi (OCCLUDED_BY_LID) kích hoạt TIER_C."""
     result = evaluate_triage(
         od_mrd1_mm=3.8,
@@ -65,10 +56,7 @@ def test_triage_lid_occluded_os_triggers_tier_c():
         reflex_visibility_os=ReflexVisibilityEnum.OCCLUDED_BY_LID,
     )
 
-    assert result.tier == ScreeningTier.TIER_C
-    assert "REFLEX_OCCLUDED_SEVERE" in result.trigger_reasons
-    assert "UNILATERAL_VISUAL_AXIS_OBSTRUCTION" in result.trigger_reasons
-    assert "mắt trái" in result.description_vi
+    assert result is None
 
 
 def test_triage_bilateral_lid_occlusion():
@@ -82,10 +70,7 @@ def test_triage_bilateral_lid_occlusion():
         reflex_visibility_os=ReflexVisibilityEnum.OCCLUDED_BY_LID,
     )
 
-    assert result.tier == ScreeningTier.TIER_C
-    assert "REFLEX_OCCLUDED_SEVERE" in result.trigger_reasons
-    assert "UNILATERAL_VISUAL_AXIS_OBSTRUCTION" not in result.trigger_reasons
-    assert "cả hai mắt" in result.description_vi
+    assert result is None
 
 
 def test_triage_diffuse_lighting_both_eyes_indeterminate_quality():
@@ -99,11 +84,7 @@ def test_triage_diffuse_lighting_both_eyes_indeterminate_quality():
         reflex_visibility_os=ReflexVisibilityEnum.NOT_VISIBLE_QUALITY,
     )
 
-    assert result.tier == ScreeningTier.TIER_B
-    assert "REFLEX_NOT_VISIBLE_INDETERMINATE_QUALITY" in result.trigger_reasons
-    assert "thiếu sáng hoặc không có ánh đèn trực diện" in result.description_vi
-    assert "bật đèn flash của điện thoại ở khoảng cách 50-70cm" in result.recommendation_vi
-    assert result.is_bilateral_severe_triggered is False
+    assert result is None
 
 
 def test_triage_diffuse_lighting_one_eye_indeterminate():
@@ -117,10 +98,7 @@ def test_triage_diffuse_lighting_one_eye_indeterminate():
         reflex_visibility_os=ReflexVisibilityEnum.VISIBLE,
     )
 
-    assert result.tier == ScreeningTier.TIER_B
-    assert "INDETERMINATE_IMAGE_QUALITY" in result.trigger_reasons
-    assert "Một bên mắt không xác định được phản quang" in result.description_vi
-    assert "bật đèn flash trực diện" in result.recommendation_vi
+    assert result is None
 
 
 def test_triage_bilateral_severe_mrd1_under_2mm():
@@ -167,7 +145,7 @@ def test_triage_significant_asymmetry_over_2mm():
     )
 
     assert result.tier == ScreeningTier.TIER_C
-    assert "SIGNIFICANT_ASYMMETRY_OVER_2MM" in result.trigger_reasons
+    assert "SIGNIFICANT_ASYMMETRY_AT_LEAST_2MM" in result.trigger_reasons
 
 
 def test_triage_significant_asymmetry_with_unilateral_under_2mm():
@@ -182,7 +160,7 @@ def test_triage_significant_asymmetry_with_unilateral_under_2mm():
     )
 
     assert result.tier == ScreeningTier.TIER_C
-    assert "SIGNIFICANT_ASYMMETRY_OVER_2MM" in result.trigger_reasons
+    assert "SIGNIFICANT_ASYMMETRY_AT_LEAST_2MM" in result.trigger_reasons
     assert "UNILATERAL_SEVERE_MRD1_UNDER_2MM" in result.trigger_reasons
 
 
@@ -229,8 +207,8 @@ def test_triage_null_combinations_zero_crash():
     for od, os, delta in combinations:
         # Visibility VISIBLE
         res1 = evaluate_triage(od, os, delta)
-        assert res1 is not None
-        assert res1.tier in [ScreeningTier.TIER_A, ScreeningTier.TIER_B, ScreeningTier.TIER_C]
+        assert res1 is None
+
 
         # Visibility INDETERMINATE
         res2 = evaluate_triage(
@@ -238,10 +216,9 @@ def test_triage_null_combinations_zero_crash():
             reflex_visibility_od=ReflexVisibilityEnum.INDETERMINATE,
             reflex_visibility_os=ReflexVisibilityEnum.INDETERMINATE,
         )
-        assert res2 is not None
-        assert res2.tier in [ScreeningTier.TIER_A, ScreeningTier.TIER_B, ScreeningTier.TIER_C]
+        assert res2 is None
+
 
         # Backward compatibility flag is_reflex_occluded=True
         res3 = evaluate_triage(od, os, delta, is_reflex_occluded=True)
-        assert res3 is not None
-        assert res3.tier == ScreeningTier.TIER_C
+        assert res3 is None

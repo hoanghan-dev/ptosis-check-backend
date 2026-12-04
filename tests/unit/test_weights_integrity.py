@@ -10,18 +10,8 @@ import torch
 
 from app.core.config import settings
 
-# Bảng mã băm SHA256 và kích thước chuẩn đã kiểm toán của 5 mô hình học sâu tái sử dụng
+# Bảng mã băm SHA256 và kích thước chuẩn đã kiểm toán của 5 mô hình học sâu đang sử dụng
 EXPECTED_CHECKPOINTS = {
-    "eyelid_unet.pt": {
-        "size_bytes": 489445,
-        "sha256": "54cb7856f6b91506266b2792354155ee0fd0e3ec566855c4a0b8f7b6a0488423",
-        "description": "Mô hình U-Net phân đoạn bờ mi trên, bờ mi dưới và khe mi",
-    },
-    "iris_four.pt": {
-        "size_bytes": 1482093,
-        "sha256": "af713bb8b396a7be831b904206c96b12ca8258ada1c587edaead9f638fd8940c",
-        "description": "Mô hình hồi quy 4 điểm cực mống mắt và xác lập thước đo HVID",
-    },
     "reflex_localizer.pt": {
         "size_bytes": 483103,
         "sha256": "cbcd29ef7065dfc28be3f09cca399395db2087bb1f87a51413719128748a4f44",
@@ -37,7 +27,30 @@ EXPECTED_CHECKPOINTS = {
         "sha256": "cc1e9558be005b809b0d5ee79644a56bfe6d8342d251e748d32230b6530d9941",
         "description": "Mô hình hỗ trợ cắt và chuẩn hóa hộp bao ROI mắt độc lập",
     },
+    "iris_convnextv2_v2.pt": {
+        "size_bytes": 7299267,
+        "sha256": "a3c54658d870ee7f1eb7f92c39e925976074ed984293102a692b0e4c5dd25bcb",
+        "description": "Mô hình ConvNeXtV2-Atto 256x256 v2.0.0 định vị 4 cực mống mắt và HVID (Dev_v2 717 verified)",
+    },
+    "eyelid_convnextv2_v2.pt": {
+        "size_bytes": 8415491,
+        "sha256": "82598b8f90d5769db8fad128e7972160b8a44d39d6ac766422eae61d46e5033e",
+        "description": "Mô hình lai ConvNeXtV2-Atto + SCSE U-Net 256x256 v2.0.0 phân đoạn khe và bờ mi (Dev_v2 717 verified)",
+    },
 }
+
+BACKUP_V1_CHECKPOINTS = {
+    "backup_v1/iris_convnextv2.pt": {
+        "size_bytes": 7298046,
+        "sha256": "112f3e3e6ab9eb8640a90ba993ac29d06264a3cfa80a0e66fb700b041c8cee36",
+    },
+    "backup_v1/eyelid_convnextv2.pt": {
+        "size_bytes": 8414122,
+        "sha256": "17543881caaec539f80bbf13683ec481a6db5c61a6c37467123cccbd9292fedc",
+    },
+}
+
+V2_PROMOTED_CHECKPOINTS = ("iris_convnextv2_v2.pt", "eyelid_convnextv2_v2.pt")
 
 
 def test_weights_directory_configuration():
@@ -80,3 +93,35 @@ def test_checkpoint_pytorch_loadable_on_cpu(filename: str):
     assert "state_dict" in checkpoint, f"Checkpoint {filename} không chứa trường 'state_dict'"
     state_dict = checkpoint["state_dict"]
     assert len(state_dict) > 0, f"Trọng số state_dict trong {filename} rỗng"
+
+
+@pytest.mark.parametrize("rel_path,meta", BACKUP_V1_CHECKPOINTS.items())
+def test_v1_backup_archive_existence_and_size(rel_path: str, meta: dict):
+    """Xác thực trọng số v1 đã được sao lưu an toàn trong backup_v1/."""
+    if not (settings.WEIGHTS_DIR / "backup_v1").exists():
+        pytest.skip("Bản sao lưu cục bộ backup_v1/ được bỏ qua trên môi trường CI.")
+    file_path = settings.WEIGHTS_DIR / rel_path
+    assert file_path.exists(), f"Thiếu bản sao lưu v1: {file_path}"
+    assert file_path.stat().st_size == meta["size_bytes"]
+
+
+@pytest.mark.parametrize("rel_path,meta", BACKUP_V1_CHECKPOINTS.items())
+def test_v1_backup_archive_sha256_integrity(rel_path: str, meta: dict):
+    """Xác thực SHA-256 của bản sao lưu trọng số v1 nguyên vẹn."""
+    if not (settings.WEIGHTS_DIR / "backup_v1").exists():
+        pytest.skip("Bản sao lưu cục bộ backup_v1/ được bỏ qua trên môi trường CI.")
+    file_path = settings.WEIGHTS_DIR / rel_path
+    actual_hash = hashlib.sha256(file_path.read_bytes()).hexdigest()
+    assert actual_hash == meta["sha256"]
+
+
+@pytest.mark.parametrize("filename", V2_PROMOTED_CHECKPOINTS)
+def test_v2_checkpoint_metadata_and_release_flags(filename: str):
+    """Xác thực metadata phiên bản 2.0.0 và các cờ phát hành trên bộ đôi trọng số v2."""
+    file_path = settings.WEIGHTS_DIR / filename
+    checkpoint = torch.load(file_path, map_location=settings.TORCH_DEVICE, weights_only=False)
+    assert checkpoint.get("version") == "2.0.0"
+    assert checkpoint.get("trained_dataset") == "Dev_v2_MultiEthnic_717_HumanVerified"
+    assert checkpoint.get("warm_start") is False
+    assert checkpoint.get("research_only") is False
+    assert checkpoint.get("proposal_only") is False

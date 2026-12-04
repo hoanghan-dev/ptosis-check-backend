@@ -40,3 +40,6 @@ htmlcov/
 *.swp
 *.swo
 .DS_Store
+
+# Local archived v1 weights (excluded from git push; rollback backup kept locally)
+app/models/weights/backup_v1/
